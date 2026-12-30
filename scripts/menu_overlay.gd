@@ -10,6 +10,7 @@ var selected_idx: int = 1
 var god_mode: bool = false
 var bgm_muted: bool = false
 var diff_label: String = "NORMAL"
+var exit_hint: bool = false
 var _fighters: Array[Dictionary] = []
 var _sheets: Array[Texture2D] = []
 var _tex_font: Texture2D = null
@@ -77,17 +78,18 @@ func _recompute_rects() -> void:
 	else:
 		select_launch_rect = Rect2(0.0, 0.0, 0.0, 0.0)
 
-func update_menu(m: String, sel: int, god: bool, muted: bool, delta: float, diff_name: String = "NORMAL") -> void:
+func update_menu(m: String, sel: int, god: bool, muted: bool, delta: float, diff_name: String = "NORMAL", show_exit_hint: bool = false) -> void:
 	mode = m
 	selected_idx = sel
 	god_mode = god
 	bgm_muted = muted
 	diff_label = diff_name
+	exit_hint = show_exit_hint
 	_t += delta
 	visible = (mode != "NONE")
 	if visible:
 		var tick15: int = int(_t * 15.0)
-		var sig: String = "%s|%s|%d|%d|%d|%s|%d|%.0f" % [I18n.lang, mode, selected_idx, 1 if god_mode else 0, 1 if bgm_muted else 0, diff_label, tick15, vp_size.y]
+		var sig: String = "%s|%s|%d|%d|%d|%s|%d|%d|%.0f" % [I18n.lang, mode, selected_idx, 1 if god_mode else 0, 1 if bgm_muted else 0, diff_label, 1 if exit_hint else 0, tick15, vp_size.y]
 		if sig != _last_sig:
 			_last_sig = sig
 			queue_redraw()
@@ -180,6 +182,12 @@ func _draw_title() -> void:
 	else:
 		_draw_text_centered(Rect2(px0 + 10.0, foot_y, 204.0, 12.0), I18n.t("CTRL_PC_1"), Color(0.80, 0.88, 0.98), 1)
 		_draw_text_centered(Rect2(px0 + 10.0, foot_y + 12.0, 204.0, 12.0), I18n.t("CTRL_PC_2"), Color(0.62, 0.76, 0.90), 1)
+
+	if exit_hint:
+		var toast_y: float = minf(py0 + 324.0, vp_size.y - safe_bottom - 24.0) if tall_mobile else (py0 + 294.0)
+		var toast_r := Rect2(px0 + 24.0, toast_y, 176.0, 18.0)
+		_draw_glass_panel(toast_r, Color(0.18, 0.05, 0.08, 0.95), Color(1.0, 0.56, 0.28), 4.0)
+		_draw_text_centered(toast_r, I18n.t("BACK_EXIT_HINT"), Color(1.0, 0.92, 0.72), 1)
 
 func _draw_select() -> void:
 	var px0: float = play_origin.x

@@ -139,8 +139,11 @@ var _touch_drag_id: int = -1
 var _touch_delta: Vector2 = Vector2.ZERO
 var _touch_ui_enabled: bool = false
 var _touch_charge_release_queued: bool = false
+var _back_exit_t: float = 0.0
 
 func _ready() -> void:
+	# Prevent Android Back key / edge-swipe gesture (KEYCODE_BACK) from killing the app mid-flight!
+	get_tree().set_quit_on_go_back(false)
 	_stages = StageCatalogScript.get_stages()
 	_fighters = FighterCatalogScript.get_fighters()
 	_touch_ui_enabled = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
@@ -919,6 +922,36 @@ func _scroll_menu_bg(delta: float) -> void:
 	_cloud2_y = fmod(_cloud2_y + 112.0 * delta, float(SpecConfig.VIEWPORT_H))
 	_sync_bg_tiles()
 
+func _clear_touch_state() -> void:
+	_touch_active = false
+	_touch_drag_id = -1
+	_touch_delta = Vector2.ZERO
+	_touch_charge_release_queued = false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_clear_touch_state()
+		if _game_state == "PLAYING":
+			_paused = not _paused
+			_play_sfx("pickup")
+		elif _game_state == "SELECT":
+			_play_sfx("pickup")
+			_enter_title()
+		elif _game_state == "GAME_OVER" or _game_state == "VICTORY":
+			_play_sfx("pickup")
+			_enter_select()
+		elif _game_state == "TITLE":
+			if _back_exit_t > 0.0:
+				get_tree().quit(0)
+			else:
+				_back_exit_t = 2.0
+				_play_sfx("pickup")
+	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_clear_touch_state()
+		_prev_keys.clear()
+		if _game_state == "PLAYING" and not _paused and _capture_tag == "" and not _bench_gl_mode:
+			_paused = true
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _verify_all_mode or _capture_tag != "" or _bench_gl_mode:
 		return
@@ -994,6 +1027,12 @@ func _unhandled_input(event: InputEvent) -> void:
 						I18n.toggle_lang()
 						_play_sfx("pickup")
 						return
+					if _hud.btn_pause_menu_rect.has_point(vp_pos):
+						_paused = false
+						_clear_touch_state()
+						_play_sfx("pickup")
+						_enter_select()
+						return
 					_paused = false
 					_play_sfx("pickup")
 					return
@@ -1064,11 +1103,13 @@ func _process(delta: float) -> void:
 		_show_perf = not _show_perf
 
 	if _game_state == "TITLE":
+		if _back_exit_t > 0.0:
+			_back_exit_t = maxf(0.0, _back_exit_t - dt)
 		_scroll_menu_bg(dt)
 		if _just_pressed(KEY_D):
 			_diff_idx = (_diff_idx + 1) % SpecConfig.DIFF_NAMES.size()
 			_play_sfx("pickup")
-		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, dt, _diff_name())
+		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, dt, _diff_name(), _back_exit_t > 0.0)
 		if _just_pressed(KEY_SPACE) or _just_pressed(KEY_ENTER) or _just_pressed(KEY_Z):
 			_play_sfx("pickup")
 			_enter_select()
@@ -2046,6 +2087,29 @@ func _run_full_verification_suite() -> void:
 		" mono_hp=", mono_hp_ok, " st5_shinden_f2_rem=", snappedf(st5_rem_shinden, 0.01),
 		" st8_shinden_f2_rem=", snappedf(st8_rem_shinden, 0.01),
 		" st8_zero_f2_rem=", snappedf(st8_rem_zero, 0.01), " PASS=", boss_bal_ok)
+
+	# 9. Android Back-Key & App-Pause Lifecycle Guard (VERIFY_ANDROID_LIFECYCLE)
+	var no_auto_quit_back: bool = (not get_tree().is_quit_on_go_back())
+	restart_game(); _paused = false; _touch_active = true; _touch_drag_id = 1
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	var back_pauses_play: bool = (_game_state == "PLAYING" and _paused and not _touch_active)
+	_paused = false; _touch_active = true; _touch_drag_id = 2
+	_notification(NOTIFICATION_APPLICATION_PAUSED)
+	var app_pause_guards: bool = (_game_state == "PLAYING" and _paused and not _touch_active)
+	_paused = false
+	_enter_select()
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	var back_select_to_title: bool = (_game_state == "TITLE")
+	_back_exit_t = 0.0
+	_notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	var first_back_title_warns: bool = (_game_state == "TITLE" and _back_exit_t > 0.0)
+	_back_exit_t = 0.0
+	var android_life_ok: bool = no_auto_quit_back and back_pauses_play and app_pause_guards and back_select_to_title and first_back_title_warns
+	ok = ok and android_life_ok
+	print("[VERIFY_ANDROID_LIFECYCLE] no_quit_on_back=", no_auto_quit_back,
+		" back_pauses_play=", back_pauses_play, " app_pause_guards=", app_pause_guards,
+		" back_select_title=", back_select_to_title, " title_double_back=", first_back_title_warns,
+		" PASS=", android_life_ok)
 
 	print("[VERIFY_8STAGE_CAMPAIGN] stages_cleared=", final_stages_cleared, "/8 bosses_transformed=", bosses_transformed,
 		"/8 victory=", victory_ok, " bgm_tracks_played=", _music.tracks_played.size(), "/11",

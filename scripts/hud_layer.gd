@@ -74,6 +74,7 @@ var btn_god_rect: Rect2 = Rect2(128.0, 2.0, 40.0, 16.0)
 var btn_pause_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
 var btn_mute_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
 var btn_pause_lang_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
+var btn_pause_menu_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
 var btn_loop2_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
 var btn_select_rect: Rect2 = Rect2(0.0, 0.0, 0.0, 0.0)
 
@@ -119,7 +120,8 @@ func _recompute_button_rects() -> void:
 		btn_god_rect = Rect2(px0 + 126.0, py0 + 2.0, 44.0, 14.0)
 		btn_pause_rect = Rect2(0.0, 0.0, 0.0, 0.0)
 		btn_mute_rect = Rect2(0.0, 0.0, 0.0, 0.0)
-	btn_pause_lang_rect = Rect2(px0 + 56.0, py0 + 174.0, 112.0, 18.0)
+	btn_pause_lang_rect = Rect2(px0 + 48.0, py0 + 168.0, 128.0, 18.0)
+	btn_pause_menu_rect = Rect2(px0 + 48.0, py0 + 191.0, 128.0, 18.0)
 	btn_loop2_rect = Rect2(px0 + 24.0, py0 + 172.0, 84.0, 24.0)
 	btn_select_rect = Rect2(px0 + 116.0, py0 + 172.0, 84.0, 24.0)
 
@@ -351,11 +353,13 @@ func _draw() -> void:
 
 	# 4. Centered Combat Modals (Glassmorphic Starfleet Dialogs)
 	if paused:
-		_draw_glass_panel(Rect2(px0 + 22.0, py0 + 112.0, 180.0, 90.0), Color(0.03, 0.06, 0.15, 0.95), Color(0.42, 0.88, 1.0), 7.0)
-		_draw_text_centered(Rect2(px0 + 22.0, py0 + 122.0, 180.0, 22.0), I18n.t("PAUSED"), Color(1.0, 0.92, 0.34), 2)
-		_draw_text_centered(Rect2(px0 + 22.0, py0 + 150.0, 180.0, 16.0), I18n.t("PAUSE_HINT"), Color(0.84, 0.92, 1.0), 1)
+		_draw_glass_panel(Rect2(px0 + 20.0, py0 + 106.0, 184.0, 114.0), Color(0.03, 0.06, 0.15, 0.95), Color(0.42, 0.88, 1.0), 7.0)
+		_draw_text_centered(Rect2(px0 + 20.0, py0 + 114.0, 184.0, 22.0), I18n.t("PAUSED"), Color(1.0, 0.92, 0.34), 2)
+		_draw_text_centered(Rect2(px0 + 20.0, py0 + 142.0, 184.0, 16.0), I18n.t("PAUSE_HINT"), Color(0.84, 0.92, 1.0), 1)
 		_draw_glass_panel(btn_pause_lang_rect, Color(0.08, 0.16, 0.32, 0.94), Color(1.0, 0.86, 0.28), 4.0)
 		_draw_text_centered(btn_pause_lang_rect, I18n.t("LANG_VAL"), Color(1.0, 0.96, 0.72), 1)
+		_draw_glass_panel(btn_pause_menu_rect, Color(0.22, 0.09, 0.12, 0.94), Color(1.0, 0.46, 0.36), 4.0)
+		_draw_text_centered(btn_pause_menu_rect, I18n.t("PAUSE_MENU_BTN"), Color(1.0, 0.86, 0.80), 1)
 	elif result_active:
 		_draw_glass_panel(Rect2(px0 + 14.0, py0 + 62.0, 196.0, 168.0), Color(0.03, 0.06, 0.15, 0.95), Color(1.0, 0.84, 0.24), 7.0)
 		_draw_text_centered(Rect2(px0 + 14.0, py0 + 68.0, 196.0, 20.0), I18n.t("STAGE_RESULT"), Color(1.0, 0.90, 0.28), 2)
