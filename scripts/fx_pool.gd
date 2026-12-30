@@ -11,13 +11,13 @@ enum Kind {
 
 const CAP: int = 96
 
-var _active: PackedByteArray
+# Compact O(active) dense arrays + Kind-batched drawing (<=3 OpenGL draw calls!)
+var _count: int = 0
 var _kind: PackedByteArray
 var _pos: PackedVector2Array
 var _age: PackedFloat32Array
 var _dur: PackedFloat32Array
-var _active_count: int = 0
-var _cursor: int = 0
+var _was_non_empty: bool = false
 
 var _tex_small: Texture2D
 var _tex_large: Texture2D
@@ -29,18 +29,16 @@ var _shake_amp: float = 0.0
 var _shake_offset: Vector2 = Vector2.ZERO
 
 func configure(textures: Dictionary) -> void:
-	_active = PackedByteArray(); _active.resize(CAP); _active.fill(0)
-	_kind = PackedByteArray(); _kind.resize(CAP); _kind.fill(0)
+	_count = 0
+	_kind = PackedByteArray(); _kind.resize(CAP)
 	_pos = PackedVector2Array(); _pos.resize(CAP)
 	_age = PackedFloat32Array(); _age.resize(CAP)
 	_dur = PackedFloat32Array(); _dur.resize(CAP)
-	_active_count = 0
-	_cursor = 0
 
 	_tex_small = textures["exp_small"]
 	_tex_large = textures["exp_large"]
 	_tex_spark = textures["hit_spark"]
-	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	z_index = SpecConfig.Z_EXPLOSIONS
 
 func spawn_small(pos: Vector2) -> void:
@@ -64,27 +62,25 @@ func get_shake_offset() -> Vector2:
 	return _shake_offset
 
 func get_active_count() -> int:
-	return _active_count
+	return _count
 
 func clear_all() -> void:
-	_active.fill(0)
-	_active_count = 0
+	_count = 0
 	_shake_time = 0.0
 	_shake_offset = Vector2.ZERO
-	queue_redraw()
+	if _was_non_empty:
+		_was_non_empty = false
+		queue_redraw()
 
 func _spawn_raw(pos: Vector2, k: int, dur: float) -> void:
-	for _n in range(CAP):
-		var idx: int = _cursor
-		_cursor = (_cursor + 1) % CAP
-		if _active[idx] == 0:
-			_active[idx] = 1
-			_kind[idx] = k
-			_pos[idx] = pos
-			_age[idx] = 0.0
-			_dur[idx] = dur
-			_active_count += 1
-			return
+	if _count >= CAP:
+		return
+	var idx: int = _count
+	_count += 1
+	_kind[idx] = k
+	_pos[idx] = pos
+	_age[idx] = 0.0
+	_dur[idx] = dur
 
 func step(delta: float) -> void:
 	if _shake_time > 0.0:
@@ -92,38 +88,51 @@ func step(delta: float) -> void:
 		var decay: float = _shake_time / _shake_max_time
 		var amp: float = _shake_amp * decay
 		_shake_offset = Vector2(
-			roundf(sin(_shake_time * 95.0) * amp),
-			roundf(cos(_shake_time * 123.0) * amp)
+			sin(_shake_time * 95.0) * amp,
+			cos(_shake_time * 123.0) * amp
 		)
 	else:
 		_shake_offset = Vector2.ZERO
 
-	if _active_count == 0:
+	if _count == 0:
+		if _was_non_empty:
+			_was_non_empty = false
+			queue_redraw()
 		return
-	for i in range(CAP):
-		if _active[i] == 0:
-			continue
+	_was_non_empty = true
+	var i: int = _count - 1
+	while i >= 0:
 		_age[i] += delta
 		if _age[i] >= _dur[i]:
-			_active[i] = 0
-			_active_count -= 1
+			_count -= 1
+			if i < _count:
+				_kind[i] = _kind[_count]
+				_pos[i] = _pos[_count]
+				_age[i] = _age[_count]
+				_dur[i] = _dur[_count]
+		i -= 1
 	queue_redraw()
 
 func _draw() -> void:
-	if _active_count == 0:
+	if _count == 0:
 		return
-	for i in range(CAP):
-		if _active[i] == 0:
-			continue
-		var t: float = clampf(_age[i] / maxf(0.001, _dur[i]), 0.0, 0.999)
-		var p: Vector2 = _pos[i].round()
-		match _kind[i]:
-			Kind.SMALL_EXP:
-				var fi: int = mini(7, int(t * 8.0))
-				draw_texture_rect_region(_tex_small, Rect2(p.x - 12.0, p.y - 12.0, 24.0, 24.0), Rect2(float(fi * 24), 0.0, 24.0, 24.0))
-			Kind.LARGE_EXP:
-				var fi: int = mini(11, int(t * 12.0))
-				draw_texture_rect_region(_tex_large, Rect2(p.x - 28.0, p.y - 28.0, 56.0, 56.0), Rect2(float(fi * 56), 0.0, 56.0, 56.0))
-			Kind.HIT_SPARK:
-				var fi: int = mini(2, int(t * 3.0))
-				draw_texture_rect_region(_tex_spark, Rect2(p.x - 5.0, p.y - 5.0, 10.0, 10.0), Rect2(float(fi * 10), 0.0, 10.0, 10.0))
+	var sc: float = SpecConfig.ASSET_SCALE
+	# Batched by texture Kind (<= 3 draw calls total!)
+	for i in range(_count):
+		if _kind[i] == Kind.SMALL_EXP:
+			var t: float = clampf(_age[i] / maxf(0.001, _dur[i]), 0.0, 0.999)
+			var p: Vector2 = _pos[i]
+			var fi: int = mini(7, int(t * 8.0))
+			draw_texture_rect_region(_tex_small, Rect2(p.x - 12.0, p.y - 12.0, 24.0, 24.0), Rect2(float(fi * 24) * sc, 0.0, 24.0 * sc, 24.0 * sc))
+	for i in range(_count):
+		if _kind[i] == Kind.LARGE_EXP:
+			var t: float = clampf(_age[i] / maxf(0.001, _dur[i]), 0.0, 0.999)
+			var p: Vector2 = _pos[i]
+			var fi: int = mini(11, int(t * 12.0))
+			draw_texture_rect_region(_tex_large, Rect2(p.x - 28.0, p.y - 28.0, 56.0, 56.0), Rect2(float(fi * 56) * sc, 0.0, 56.0 * sc, 56.0 * sc))
+	for i in range(_count):
+		if _kind[i] == Kind.HIT_SPARK:
+			var t: float = clampf(_age[i] / maxf(0.001, _dur[i]), 0.0, 0.999)
+			var p: Vector2 = _pos[i]
+			var fi: int = mini(2, int(t * 3.0))
+			draw_texture_rect_region(_tex_spark, Rect2(p.x - 5.0, p.y - 5.0, 10.0, 10.0), Rect2(float(fi * 10) * sc, 0.0, 10.0 * sc, 10.0 * sc))

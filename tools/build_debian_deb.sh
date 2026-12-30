@@ -53,6 +53,8 @@ Description: Strikers 1945 Style Vertical Arcade Shooter (Godot 4.3)
  and God Mode inspection controls.
 EOF
 
+chmod 0755 "$DEB_STAGE/DEBIAN"
+chmod 0644 "$DEB_STAGE/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$DEB_STAGE" "$DEB_OUT"
 rm -rf "$DEB_STAGE"
 ls -lh "$DEB_OUT"

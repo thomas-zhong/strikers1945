@@ -8,17 +8,17 @@ The durable decision rules for `strikers1945-godot`, in strict priority order. W
 **Because:** At Psikyo bullet speeds (`46–59% H/s`, up to 150+ bullets on screen), players have < 300 ms to read gaps; camouflaged shells or wingtip hits turn skill into unfair deaths.
 **Example:** Keep industrial ground (`#9d7b54`) and cloud puffs (`#96999c`) below bullet luminance and surround every enemy bullet with a dark-red outer ring so it remains readable even over sandy ground (rejects proposals like "use realistic metallic-gray cannon shells" or "enable pixel-exact wingtip collision").
 
-## 2. 像素网格与光影统一性优先于单张精细度 (Uniform Texel Density & Lighting Over Per-Asset Flourish)
+## 2. 电影级写实科幻 PBR 与统一 4× HD 密度优先于单张拼凑 (Cinematic Sci-Fi PBR & Uniform 4× HD Density Over Mismatched Fluff)
 
-**Rule:** When adding high-resolution detail, smooth rotation, or per-asset lighting to a single sprite conflicts with maintaining one locked `224×320` pixel grid (`1 logical px = 1 sprite px`, `Nearest` filter) and one top-left directional light (`+13.75%W, +7.50%H` down-right shadow offset), we choose strict pixel-grid and lighting uniformity.
-**Because:** Mixed pixel densities (mixels) and inconsistent shadow directions immediately destroy arcade cohesion and make assets look pasted together from unrelated sources.
-**Example:** Render all Blender 3D ships with an orthographic (`ORTHO`) top-down camera, downsample via `Image.NEAREST` to exact `art-spec.md` pixel boxes (`28×32` player, `16×16` small enemy, `160×112` Boss), and quantize to the project palette (rejects proposals like "import a crisp 512×512 AI portrait directly as a Sprite2D with linear filtering").
+**Rule:** Maintain unified `4× HD` logical-to-texel density (`ASSET_SCALE = 4.0`, `canvas_items`, `expand`, `LINEAR`, MSDF typography) and consistent top-left directional lighting (`+13.75%W, +7.50%H` shadow offset), while embracing full cinematic 3D realism: Blender Cycles `AgX` tone mapping, subtle telephoto 3D relief (`PERSP` 115–130mm), procedural Star Trek Aztec hull paneling + AO crevice wear + micro-greebles + illuminated deck windows, Cycles Compositor `FOG_GLOW` / restrained Anamorphic `STREAKS`, and physical rim lights instead of cartoon dark outlines.
+**Because:** Clean untextured blocks with dark cartoon outlines look like plastic toys on 460 PPI OLED screens, whereas unified `AgX` PBR + micro-scale cues create true blockbuster sci-fi presence without breaking visual cohesion.
+**Example:** Render all 16 Boss forms, 6 fighters, enemies, and key sci-fi backdrops through the shared `tools/blender_scifi_pbr.py` Cycles `AgX` material & lighting rig with separate `*_emissive.png` glow passes for Godot runtime Additive pulsing (rejects proposals like "mix cartoon black-outlined pixel blocks with photorealistic AI renders").
 
-## 3. 稳定 60 FPS 与确定性手感优先于特效堆砌 (Locked 60 FPS & Crisp Feel Over Heavy FX)
+## 3. 稳定 60+ FPS 与轻量电影光学层优先于重型全屏后处理 (Locked 60+ FPS & Surgical Optical Layers Over Heavy Full-Screen Post-FX)
 
-**Rule:** When dynamic shaders, heavy real-time 2D lights, or unpooled per-frame node spawning conflict with holding ≥ 58 FPS (target 60 FPS) under peak danmaku (`≥ 150` active bullets), we choose pre-baked sprites, pooled bullets/explosions, and lightweight CanvasItem rendering.
-**Because:** A single stutter during a `59% H/s` aimed sniper volley breaks dodge rhythm and destroys arcade feel.
-**Example:** Pre-allocate fixed pools for enemy bullets and explosion animations instead of calling `PackedScene.instantiate()` 40 times per second during Boss bursts (rejects proposals like "attach a `PointLight2D` shadow caster to every enemy bullet").
+**Rule:** Hold `>= 60 FPS` (target `60–120 FPS` ProMotion, `<= 48` OpenGL draw calls under peak `>= 150` danmaku) on iPhone 16 & Android by baking 90% of cinematic lighting/reflections/glare offline in Blender Cycles and spending only a small runtime budget (`+2–5` DC) on high-impact optical layers (Boss Additive emissive pulse, Boss deflector-shield hit shader, Additive energy VFX) plus ETC2/ASTC VRAM compression.
+**Because:** Full-screen `WorldEnvironment` 2D bloom or per-bullet `PointLight2D` wrecks mobile fill-rate and washes out danmaku readability, whereas offline PBR + surgical Additive layers deliver true movie polish at `100+ FPS`.
+**Example:** Use a shared `BLEND_MODE_ADD` emissive sprite on Bosses (`+1` DC) and a lightweight `boss_scifi.gdshader` deflector ripple (`+0` DC) instead of real-time 2D normal-mapped dynamic lights on 200 bullets.
 
 ## 4. 实证切片与对照验收优先于批量铺开 (Vertical Slice & Side-by-Side Proof Over Bulk Production)
 
@@ -35,3 +35,5 @@ The durable decision rules for `strikers1945-godot`, in strict priority order. W
 ## Changelog
 
 - 2026-12-30 — Initial 5 principles approved & signed off at Checkpoint #2.
+- 2026-12-30 — Principle #2 upgraded to unified 4× HD Texel Density (`canvas_items`, `ASSET_SCALE = 4.0`, MSDF HUD) and Principle #3 raised to 60+ FPS (60–120 Hz mobile ProMotion) per explicit user approval for Plan A (iPhone 16 & Android HD Edition).
+- 2026-12-30 — Principle #2 & #3 adjusted per explicit user approval to unlock Star Trek–style cinematic sci-fi realism: Blender Cycles `AgX` PBR (Aztec hull paneling, AO crevices, meso/micro greebles, illuminated windows, telephoto 3D relief, Compositor Fog Glow + Anamorphic Streaks, no cartoon outlines) + lightweight mobile runtime optical layers (`<= 48` DC, `>= 60 FPS`).

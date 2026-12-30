@@ -23,228 +23,243 @@ enum Kind {
 	PLAYER_GREEN_LASER = 16,
 }
 
+const KIND_COUNT: int = 17
+
+# Compact O(active) dense arrays + Kind-batched drawing (<=4 OpenGL draw calls for 300+ bullets!)
 var _cap: int = 512
 var _is_enemy: bool = true
-var _active: PackedByteArray
+var _count: int = 0
+var _peak_count: int = 0
 var _kind: PackedByteArray
 var _pos: PackedVector2Array
 var _vel: PackedVector2Array
 var _dmg: PackedInt32Array
 var _life: PackedFloat32Array
-var _active_count: int = 0
-var _peak_count: int = 0
-var _cursor: int = 0
 var _anim_time: float = 0.0
+var _was_non_empty: bool = false
 
 var homing_steered_count: int = 0
 
-var _tex_orb: Texture2D
-var _tex_cyan: Texture2D
-var _tex_needle: Texture2D
-var _tex_big: Texture2D
-var _tex_vulcan: Texture2D
-var _tex_missile: Texture2D
-var _tex_homing: Texture2D
-var _tex_napalm: Texture2D
-var _tex_zero_bomb: Texture2D
-var _tex_heavy_rocket: Texture2D
-var _tex_v_p38: Texture2D
-var _tex_v_p51: Texture2D
-var _tex_v_spit: Texture2D
-var _tex_v_bf109: Texture2D
-var _tex_v_zero: Texture2D
-var _tex_v_shinden: Texture2D
-var _tex_green_laser: Texture2D
+# Reusable per-kind bucket lists for zero-allocation GPU texture batching
+var _buckets: Array = []
+var _textures: Array[Texture2D] = []
 
 func configure(capacity: int, is_enemy_pool: bool, textures: Dictionary) -> void:
 	_cap = capacity
 	_is_enemy = is_enemy_pool
-	_active = PackedByteArray(); _active.resize(_cap); _active.fill(0)
-	_kind = PackedByteArray(); _kind.resize(_cap); _kind.fill(0)
+	_count = 0
+	_peak_count = 0
+	_kind = PackedByteArray(); _kind.resize(_cap)
 	_pos = PackedVector2Array(); _pos.resize(_cap)
 	_vel = PackedVector2Array(); _vel.resize(_cap)
-	_dmg = PackedInt32Array(); _dmg.resize(_cap); _dmg.fill(1)
-	_life = PackedFloat32Array(); _life.resize(_cap); _life.fill(4.0)
-	_active_count = 0
-	_peak_count = 0
-	_cursor = 0
+	_dmg = PackedInt32Array(); _dmg.resize(_cap)
+	_life = PackedFloat32Array(); _life.resize(_cap)
 
-	_tex_orb = textures["orb"]
-	_tex_cyan = textures["cyan"]
-	_tex_needle = textures["needle"]
-	_tex_big = textures["big"]
-	_tex_vulcan = textures["vulcan"]
-	_tex_missile = textures["missile"]
-	_tex_homing = textures.get("homing", _tex_missile)
-	_tex_napalm = textures.get("napalm", _tex_missile)
-	_tex_zero_bomb = textures.get("zero_bomb", _tex_missile)
-	_tex_heavy_rocket = textures.get("heavy_rocket", _tex_missile)
-	_tex_v_p38 = textures.get("vulcan_p38", _tex_vulcan)
-	_tex_v_p51 = textures.get("vulcan_p51", _tex_vulcan)
-	_tex_v_spit = textures.get("vulcan_spitfire", _tex_vulcan)
-	_tex_v_bf109 = textures.get("vulcan_bf109", _tex_vulcan)
-	_tex_v_zero = textures.get("vulcan_zero", _tex_vulcan)
-	_tex_v_shinden = textures.get("vulcan_shinden", _tex_vulcan)
-	_tex_green_laser = textures.get("green_laser", _tex_vulcan)
-	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_buckets.clear()
+	for _k in range(KIND_COUNT):
+		_buckets.append(PackedInt32Array())
+
+	var fallback_v: Texture2D = textures["vulcan"]
+	var fallback_m: Texture2D = textures["missile"]
+	_textures = [
+		textures["orb"],
+		textures["cyan"],
+		textures["needle"],
+		textures["big"],
+		fallback_v,
+		fallback_m,
+		textures.get("homing", fallback_m),
+		textures.get("napalm", fallback_m),
+		textures.get("zero_bomb", fallback_m),
+		textures.get("heavy_rocket", fallback_m),
+		textures.get("vulcan_p38", fallback_v),
+		textures.get("vulcan_p51", fallback_v),
+		textures.get("vulcan_spitfire", fallback_v),
+		textures.get("vulcan_bf109", fallback_v),
+		textures.get("vulcan_zero", fallback_v),
+		textures.get("vulcan_shinden", fallback_v),
+		textures.get("green_laser", fallback_v),
+	]
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	z_index = SpecConfig.Z_ENEMY_BULLETS if _is_enemy else SpecConfig.Z_PLAYER_BULLETS
 
 func spawn(pos: Vector2, vel: Vector2, kind: int, dmg: int = 1, max_life: float = 4.0) -> bool:
-	for _n in range(_cap):
-		var idx: int = _cursor
-		_cursor = (_cursor + 1) % _cap
-		if _active[idx] == 0:
-			_active[idx] = 1
-			_kind[idx] = kind
-			_pos[idx] = pos
-			_vel[idx] = vel
-			_dmg[idx] = dmg
-			_life[idx] = max_life
-			_active_count += 1
-			if _active_count > _peak_count:
-				_peak_count = _active_count
-			return true
-	return false
+	if _count >= _cap:
+		return false
+	var idx: int = _count
+	_count += 1
+	_kind[idx] = kind
+	_pos[idx] = pos
+	_vel[idx] = vel
+	_dmg[idx] = dmg
+	_life[idx] = max_life
+	if _count > _peak_count:
+		_peak_count = _count
+	return true
+
+func _remove_swap(i: int) -> void:
+	_count -= 1
+	if i < _count:
+		_kind[i] = _kind[_count]
+		_pos[i] = _pos[_count]
+		_vel[i] = _vel[_count]
+		_dmg[i] = _dmg[_count]
+		_life[i] = _life[_count]
 
 func clear_all() -> int:
-	var cleared: int = _active_count
-	_active.fill(0)
-	_active_count = 0
-	_cursor = 0
-	queue_redraw()
+	var cleared: int = _count
+	_count = 0
+	if cleared > 0 or _was_non_empty:
+		_was_non_empty = false
+		queue_redraw()
 	return cleared
 
 func clear_in_radius(center: Vector2, radius: float) -> int:
-	if _active_count == 0:
+	if _count == 0:
 		return 0
 	var r2: float = radius * radius
 	var cleared: int = 0
-	for i in range(_cap):
-		if _active[i] == 0:
-			continue
+	var i: int = _count - 1
+	while i >= 0:
 		if _pos[i].distance_squared_to(center) <= r2:
-			_active[i] = 0
-			_active_count -= 1
+			_remove_swap(i)
 			cleared += 1
+		i -= 1
 	if cleared > 0:
 		queue_redraw()
 	return cleared
 
 func hit_box_consume(center: Vector2, half_size: Vector2) -> int:
-	if _active_count == 0:
+	if _count == 0:
 		return 0
 	var dmg_total: int = 0
-	for i in range(_cap):
-		if _active[i] == 0:
-			continue
+	var i: int = _count - 1
+	while i >= 0:
 		var p: Vector2 = _pos[i]
 		if absf(p.x - center.x) <= half_size.x and absf(p.y - center.y) <= half_size.y:
 			dmg_total += _dmg[i]
-			_active[i] = 0
-			_active_count -= 1
+			_remove_swap(i)
+		i -= 1
 	if dmg_total > 0:
 		queue_redraw()
 	return dmg_total
 
 func check_point_hit(center: Vector2, half_core: float) -> bool:
-	if _active_count == 0:
+	if _count == 0:
 		return false
-	for i in range(_cap):
-		if _active[i] == 0:
-			continue
+	var i: int = _count - 1
+	while i >= 0:
 		var p: Vector2 = _pos[i]
 		var br: float = 4.5 if _kind[i] == Kind.ENEMY_BIG else 2.5
 		if absf(p.x - center.x) <= (half_core + br) and absf(p.y - center.y) <= (half_core + br):
-			_active[i] = 0
-			_active_count -= 1
+			_remove_swap(i)
 			queue_redraw()
 			return true
+		i -= 1
 	return false
 
 func get_active_count() -> int:
-	return _active_count
+	return _count
 
 func get_peak_count() -> int:
 	return _peak_count
 
+func get_avg_speed() -> float:
+	if _count == 0:
+		return 0.0
+	var s: float = 0.0
+	for i in range(_count):
+		s += _vel[i].length()
+	return s / float(_count)
+
 func step(delta: float, has_target: bool = false, target_pos: Vector2 = Vector2.ZERO) -> void:
 	_anim_time += delta
-	if _active_count == 0:
+	if _count == 0:
+		if _was_non_empty:
+			_was_non_empty = false
+			queue_redraw()
 		return
+	_was_non_empty = true
 	var min_x: float = -16.0
 	var max_x: float = float(SpecConfig.VIEWPORT_W) + 16.0
 	var min_y: float = -22.0
 	var max_y: float = float(SpecConfig.VIEWPORT_H) + 20.0
 
-	for i in range(_cap):
-		if _active[i] == 0:
-			continue
+	var i: int = _count - 1
+	while i >= 0:
 		var l: float = _life[i] - delta
-		_life[i] = l
 		if l <= 0.0:
-			_active[i] = 0
-			_active_count -= 1
+			_remove_swap(i)
+			i -= 1
 			continue
+		_life[i] = l
 
 		var v: Vector2 = _vel[i]
 		if not _is_enemy and _kind[i] == Kind.PLAYER_HOMING and has_target:
 			var desired := (target_pos - _pos[i]).normalized()
 			var spd: float = v.length()
 			var cur_dir := v / maxf(spd, 1.0)
-			var new_dir := cur_dir.lerp(desired, minf(1.0, delta * 9.5)).normalized()
-			v = new_dir * spd
+			v = cur_dir.lerp(desired, minf(1.0, delta * 9.5)).normalized() * spd
 			_vel[i] = v
 			homing_steered_count += 1
 
 		var p: Vector2 = _pos[i] + v * delta
 		if p.x < min_x or p.x > max_x or p.y < min_y or p.y > max_y:
-			_active[i] = 0
-			_active_count -= 1
+			_remove_swap(i)
 		else:
 			_pos[i] = p
+		i -= 1
 	queue_redraw()
 
 func _draw() -> void:
-	if _active_count == 0:
+	if _count == 0:
 		return
 	var shimmer: int = int(_anim_time * 12.0) & 1
-	for i in range(_cap):
-		if _active[i] == 0:
-			continue
-		var p: Vector2 = _pos[i].round()
+
+	# Group active bullets by texture Kind so Godot batches all same-texture quads into 1 GPU draw call!
+	var k_start: int = 0 if _is_enemy else 4
+	var k_end: int = 4 if _is_enemy else KIND_COUNT
+	for k in range(k_start, k_end):
+		var b: PackedInt32Array = _buckets[k]
+		b.clear()
+		_buckets[k] = b
+	for i in range(_count):
 		var k: int = _kind[i]
-		match k:
-			Kind.ENEMY_ORB:
-				draw_texture_rect_region(_tex_orb, Rect2(p.x - 4.0, p.y - 4.0, 8.0, 8.0), Rect2(float(shimmer * 8), 0.0, 8.0, 8.0))
-			Kind.ENEMY_CYAN:
-				draw_texture_rect_region(_tex_cyan, Rect2(p.x - 4.0, p.y - 4.0, 8.0, 8.0), Rect2(float(shimmer * 8), 0.0, 8.0, 8.0))
-			Kind.ENEMY_NEEDLE:
-				draw_texture(_tex_needle, Vector2(p.x - 2.0, p.y - 4.0))
-			Kind.ENEMY_BIG:
-				draw_texture_rect_region(_tex_big, Rect2(p.x - 6.0, p.y - 6.0, 12.0, 12.0), Rect2(float(shimmer * 12), 0.0, 12.0, 12.0))
-			Kind.PLAYER_VULCAN:
-				draw_texture(_tex_vulcan, Vector2(p.x - 3.0, p.y - 7.0))
-			Kind.PLAYER_VULCAN_P38:
-				draw_texture(_tex_v_p38, Vector2(p.x - 5.0, p.y - 9.0))
-			Kind.PLAYER_VULCAN_P51:
-				draw_texture(_tex_v_p51, Vector2(p.x - 4.0, p.y - 8.0))
-			Kind.PLAYER_VULCAN_SPIT:
-				draw_texture(_tex_v_spit, Vector2(p.x - 4.0, p.y - 7.0))
-			Kind.PLAYER_VULCAN_BF109:
-				draw_texture(_tex_v_bf109, Vector2(p.x - 4.0, p.y - 8.0))
-			Kind.PLAYER_VULCAN_ZERO:
-				draw_texture(_tex_v_zero, Vector2(p.x - 3.0, p.y - 7.0))
-			Kind.PLAYER_VULCAN_SHINDEN:
-				draw_texture(_tex_v_shinden, Vector2(p.x - 5.0, p.y - 9.0))
-			Kind.PLAYER_GREEN_LASER:
-				draw_texture(_tex_green_laser, Vector2(p.x - 3.0, p.y - 11.0))
-			Kind.PLAYER_MISSILE:
-				draw_texture(_tex_missile, Vector2(p.x - 3.0, p.y - 6.0))
-			Kind.PLAYER_HOMING:
-				draw_texture(_tex_homing, Vector2(p.x - 3.0, p.y - 6.0))
-			Kind.PLAYER_NAPALM:
-				draw_texture(_tex_napalm, Vector2(p.x - 3.0, p.y - 6.0))
-			Kind.PLAYER_ZERO_BOMB:
-				draw_texture(_tex_zero_bomb, Vector2(p.x - 4.0, p.y - 5.0))
-			Kind.PLAYER_HEAVY_ROCKET:
-				draw_texture(_tex_heavy_rocket, Vector2(p.x - 4.0, p.y - 7.0))
+		var b: PackedInt32Array = _buckets[k]
+		b.append(i)
+		_buckets[k] = b
+
+	var sc: float = SpecConfig.ASSET_SCALE
+	var inv_sc: float = SpecConfig.ASSET_INV_SCALE
+	if _is_enemy:
+		# At most 4 GPU draw calls total regardless of whether 20 or 300 enemy bullets are on screen!
+		var orb_src := Rect2(float(shimmer * 8) * sc, 0.0, 8.0 * sc, 8.0 * sc)
+		var tex0: Texture2D = _textures[Kind.ENEMY_ORB]
+		for idx in _buckets[Kind.ENEMY_ORB]:
+			var p: Vector2 = _pos[idx]
+			draw_texture_rect_region(tex0, Rect2(p.x - 4.0, p.y - 4.0, 8.0, 8.0), orb_src)
+		var tex1: Texture2D = _textures[Kind.ENEMY_CYAN]
+		for idx in _buckets[Kind.ENEMY_CYAN]:
+			var p: Vector2 = _pos[idx]
+			draw_texture_rect_region(tex1, Rect2(p.x - 4.0, p.y - 4.0, 8.0, 8.0), orb_src)
+		var tex2: Texture2D = _textures[Kind.ENEMY_NEEDLE]
+		var sz2: Vector2 = tex2.get_size() * inv_sc
+		var half2: Vector2 = sz2 * 0.5
+		for idx in _buckets[Kind.ENEMY_NEEDLE]:
+			var p: Vector2 = _pos[idx]
+			draw_texture_rect(tex2, Rect2(p - half2, sz2), false)
+		var big_src := Rect2(float(shimmer * 12) * sc, 0.0, 12.0 * sc, 12.0 * sc)
+		var tex3: Texture2D = _textures[Kind.ENEMY_BIG]
+		for idx in _buckets[Kind.ENEMY_BIG]:
+			var p: Vector2 = _pos[idx]
+			draw_texture_rect_region(tex3, Rect2(p.x - 6.0, p.y - 6.0, 12.0, 12.0), big_src)
+	else:
+		for k in range(k_start, k_end):
+			var bucket: PackedInt32Array = _buckets[k]
+			if bucket.is_empty():
+				continue
+			var tex: Texture2D = _textures[k]
+			var sz: Vector2 = tex.get_size() * inv_sc
+			var half: Vector2 = sz * 0.5
+			for idx in bucket:
+				draw_texture_rect(tex, Rect2(_pos[idx] - half, sz), false)

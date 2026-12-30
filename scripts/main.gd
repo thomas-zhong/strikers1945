@@ -13,10 +13,13 @@ const StageCatalogScript = preload("res://scripts/stage_catalog.gd")
 const FighterCatalogScript = preload("res://scripts/fighter_catalog.gd")
 const MenuOverlayScript = preload("res://scripts/menu_overlay.gd")
 
+var _world: Node2D
 var _bg_a: Sprite2D
 var _bg_b: Sprite2D
+var _bg_c: Sprite2D
 var _cloud_a: Sprite2D
 var _cloud_b: Sprite2D
+var _cloud_c: Sprite2D
 var _player: Sprite2D
 var _shadow: Sprite2D
 var _hitbox_dot: Sprite2D
@@ -32,6 +35,17 @@ var _menu: Node2D
 var _special_fx: Node2D
 var _music: Node
 var _sfx_players: Dictionary = {}
+var _hd_font: Font = null
+var _logo_tex: Texture2D = null
+
+# Responsive full-screen Safe Area layout (desktop 224x320, iPhone 16 19.5:9, Android 20:9)
+var _vp_size: Vector2 = Vector2(224.0, 320.0)
+var _play_origin: Vector2 = Vector2.ZERO
+var _safe_top: float = 0.0
+var _safe_bottom: float = 0.0
+var _is_tall_mobile: bool = false
+var _sim_device: String = ""
+var _paused: bool = false
 
 var _fighters: Array[Dictionary] = []
 var _fighter_sheets: Array[Texture2D] = []
@@ -68,9 +82,24 @@ var _missile_cd: float = 0.0
 
 var _score: int = 0
 var _extra_life_awarded: bool = false
-var _power_level: int = 2
-var _bombs: int = 3
+var _extra_life_awarded_2: bool = false
+var _power_level: int = 0
+var _bombs: int = 2
 var _lives: int = 3
+var _loop_num: int = 1
+var _continues_used: int = 0
+var _continue_t: float = 0.0
+var _rank: float = 0.0
+var _low_power_supply_cd: float = 6.5
+var _diff_idx: int = 1 # 0=EASY, 1=NORMAL (default), 2=ARCADE
+var _combo_count: int = 0
+var _combo_t: float = 0.0
+var _stage_max_combo: int = 0
+var _stage_no_miss: bool = true
+var _show_perf: bool = false
+var _perf_sample_t: float = 0.0
+var _perf_fps_cached: int = 60
+var _perf_dc_cached: int = 0
 var _god_mode: bool = false
 var _invuln_t: float = 0.0
 var _body_bump_cd: float = 0.0
@@ -91,7 +120,9 @@ var _banner_t: float = 0.0
 
 var _capture_tag: String = ""
 var _verify_all_mode: bool = false
+var _bench_gl_mode: bool = false
 var _capture_frames: int = 0
+var _bench_t0_usec: int = 0
 
 # Edge-triggered key latches & mobile touch state
 var _prev_keys: Dictionary = {}
@@ -106,23 +137,37 @@ func _ready() -> void:
 	_fighters = FighterCatalogScript.get_fighters()
 	_touch_ui_enabled = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
 	var args := OS.get_cmdline_user_args()
+	if "--sim-device=iphone16" in args:
+		_sim_device = "iphone16"
+		_touch_ui_enabled = true
+	elif "--sim-device=android" in args:
+		_sim_device = "android"
+		_touch_ui_enabled = true
+
 	if "--verify-all" in args:
 		_verify_all_mode = true
+	elif "--bench-gl" in args:
+		_bench_gl_mode = true
 	else:
 		for tag in ["title", "select", "fighters", "stage1", "stage2", "stage3", "stage4",
-				"stage5", "stage6", "stage7", "stage8", "mission",
-				"vfx_p38", "vfx_p51", "vfx_spitfire", "vfx_bf109", "vfx_zero", "vfx_shinden"]:
+				"stage5", "stage6", "stage7", "stage8", "mission", "items",
+				"vfx_p38", "vfx_p51", "vfx_spitfire", "vfx_bf109", "vfx_zero", "vfx_shinden",
+				"iphone16", "android", "iphone16_title", "iphone16_select"]:
 			if ("--capture-" + tag) in args:
 				_capture_tag = tag
 
 	_build_layers()
+	_refresh_layout()
+	get_viewport().size_changed.connect(_refresh_layout)
 	_load_sfx()
 	_music = MusicManagerScript.new()
 	add_child(_music)
-	_music.configure(_verify_all_mode or _capture_tag != "")
+	_music.configure(_verify_all_mode or _capture_tag != "" or _bench_gl_mode)
 
 	if _verify_all_mode:
 		_run_full_verification_suite()
+	elif _bench_gl_mode:
+		_setup_bench_gl()
 	elif _capture_tag != "":
 		_setup_capture()
 	else:
@@ -134,7 +179,93 @@ func _just_pressed(code: int) -> bool:
 	_prev_keys[code] = now
 	return now and not prev
 
+func _refresh_layout() -> void:
+	var vr: Vector2 = get_viewport_rect().size
+	if vr.x < 100.0 or vr.y < 100.0 or _verify_all_mode:
+		vr = Vector2(float(SpecConfig.VIEWPORT_W), float(SpecConfig.VIEWPORT_H))
+	_vp_size = vr
+	_is_tall_mobile = (_vp_size.y > 356.0)
+
+	# Compute logical Safe Area insets for Dynamic Island (iPhone 16) / punch-hole (Android) / Home bar
+	_safe_top = 0.0
+	_safe_bottom = 0.0
+	if _sim_device == "iphone16" or _capture_tag.begins_with("iphone16"):
+		_safe_top = 34.0
+		_safe_bottom = 19.0
+		_touch_ui_enabled = true
+	elif _sim_device == "android" or _capture_tag == "android":
+		_safe_top = 20.0
+		_safe_bottom = 14.0
+		_touch_ui_enabled = true
+	elif OS.has_feature("mobile"):
+		var scr: Vector2i = DisplayServer.screen_get_size()
+		var sa: Rect2i = DisplayServer.get_display_safe_area()
+		if scr.y > 0 and sa.size.y > 0:
+			var px_to_log: float = _vp_size.y / float(scr.y)
+			_safe_top = maxf(0.0, float(sa.position.y) * px_to_log)
+			_safe_bottom = maxf(0.0, float(scr.y - (sa.position.y + sa.size.y)) * px_to_log)
+
+	var ox: float = (_vp_size.x - float(SpecConfig.VIEWPORT_W)) * 0.5
+	var oy: float = 0.0
+	if _is_tall_mobile:
+		var top_hud_h: float = 26.0
+		var min_deck_h: float = 68.0
+		var avail_y0: float = _safe_top + top_hud_h
+		var avail_y1: float = _vp_size.y - _safe_bottom - min_deck_h
+		var extra: float = maxf(0.0, (avail_y1 - avail_y0) - float(SpecConfig.VIEWPORT_H))
+		oy = avail_y0 + extra * 0.35
+	_play_origin = Vector2(ox, oy)
+	if _world != null:
+		_world.position = _play_origin
+	var layout := {
+		"vp_size": _vp_size,
+		"play_origin": _play_origin,
+		"safe_top": _safe_top,
+		"safe_bottom": _safe_bottom,
+		"tall_mobile": _is_tall_mobile,
+	}
+	if _hud != null:
+		_hud.set_layout(layout)
+	if _menu != null:
+		_menu.set_layout(layout)
+	_sync_bg_tiles()
+
+func _sync_bg_tiles() -> void:
+	if _bg_a == null or _cloud_a == null:
+		return
+	var h: float = float(SpecConfig.VIEWPORT_H)
+	var sy: float = _scroll_y
+	_bg_a.position = Vector2(0.0, sy - h)
+	_bg_b.position = Vector2(0.0, sy)
+	_bg_c.position = Vector2(0.0, sy - 2.0 * h if sy > h * 0.5 else sy + h)
+	var cy: float = _cloud_y
+	_cloud_a.position = Vector2(0.0, cy - h)
+	_cloud_b.position = Vector2(0.0, cy)
+	_cloud_c.position = Vector2(0.0, cy - 2.0 * h if cy > h * 0.5 else cy + h)
+
+func _load_hd_font() -> Font:
+	var res_p := "res://assets/fonts/hud_bold.ttf"
+	if ResourceLoader.exists(res_p):
+		var loaded := load(res_p)
+		if loaded is Font:
+			return loaded
+	var ff := FontFile.new()
+	var bytes := FileAccess.get_file_as_bytes(res_p)
+	if bytes.size() > 0:
+		ff.data = bytes
+		ff.multichannel_signed_distance_field = true
+		ff.msdf_pixel_range = 8
+		ff.msdf_size = 48
+		return ff
+	return null
+
 func _build_layers() -> void:
+	_world = Node2D.new()
+	add_child(_world)
+
+	_hd_font = _load_hd_font()
+	_logo_tex = _load_pixel_tex("res://assets/sprites/title_logo_hd.png")
+
 	for st in _stages:
 		var bp: String = str(st["backdrop"])
 		_bg_textures[bp] = _load_pixel_tex(bp)
@@ -148,10 +279,10 @@ func _build_layers() -> void:
 	var bg0: Texture2D = _bg_textures["res://assets/sprites/bg_ocean_tile.png"]
 	_bg_a = _make_sprite(bg0, SpecConfig.Z_BG, false)
 	_bg_b = _make_sprite(bg0, SpecConfig.Z_BG, false)
-	_bg_a.position = Vector2(0.0, 0.0)
-	_bg_b.position = Vector2(0.0, -float(SpecConfig.VIEWPORT_H))
-	add_child(_bg_a)
-	add_child(_bg_b)
+	_bg_c = _make_sprite(bg0, SpecConfig.Z_BG, false)
+	_world.add_child(_bg_a)
+	_world.add_child(_bg_b)
+	_world.add_child(_bg_c)
 
 	_prop_textures = {
 		"white_sub": _load_pixel_tex("res://assets/sprites/prop_white_sub.png"),
@@ -159,7 +290,7 @@ func _build_layers() -> void:
 	}
 	_story_prop_sp = _make_sprite(_prop_textures["white_sub"], SpecConfig.Z_GROUND - 1, true)
 	_story_prop_sp.visible = false
-	add_child(_story_prop_sp)
+	_world.add_child(_story_prop_sp)
 
 	for f in _fighters:
 		_fighter_sheets.append(_load_pixel_tex(str(f["sheet"])))
@@ -168,24 +299,24 @@ func _build_layers() -> void:
 	_shadow = _make_sprite(_fighter_shadows[_fighter_idx], SpecConfig.Z_SHADOW, true)
 	_shadow.hframes = 5; _shadow.frame = 2
 	_shadow.modulate = Color(0.0, 0.0, 0.0, SpecConfig.SHADOW_ALPHA)
-	add_child(_shadow)
+	_world.add_child(_shadow)
 
 	var cloud_tex := _load_pixel_tex("res://assets/sprites/bg_clouds_tile.png")
 	_cloud_a = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS, false)
 	_cloud_b = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS, false)
-	_cloud_a.position = Vector2(0.0, 0.0)
-	_cloud_b.position = Vector2(0.0, -float(SpecConfig.VIEWPORT_H))
-	add_child(_cloud_a)
-	add_child(_cloud_b)
+	_cloud_c = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS, false)
+	_world.add_child(_cloud_a)
+	_world.add_child(_cloud_b)
+	_world.add_child(_cloud_c)
 
 	_player = _make_sprite(_fighter_sheets[_fighter_idx], SpecConfig.Z_PLAYER, true)
 	_player.hframes = 5; _player.frame = 2
 	_player.position = Vector2(float(SpecConfig.VIEWPORT_W) * 0.5, 252.0)
-	add_child(_player)
+	_world.add_child(_player)
 
 	_hitbox_dot = _make_sprite(_load_pixel_tex("res://assets/sprites/player_hitbox_core.png"), SpecConfig.Z_HITBOX_DEBUG, true)
 	_hitbox_dot.visible = false
-	add_child(_hitbox_dot)
+	_world.add_child(_hitbox_dot)
 
 	var b_tex := {
 		"orb": _load_pixel_tex("res://assets/sprites/bullet_enemy_orb.png"),
@@ -208,11 +339,11 @@ func _build_layers() -> void:
 	}
 	_player_bullets = BulletPoolScript.new()
 	_player_bullets.configure(SpecConfig.PLAYER_BULLET_POOL_CAP, false, b_tex)
-	add_child(_player_bullets)
+	_world.add_child(_player_bullets)
 
 	_enemy_bullets = BulletPoolScript.new()
 	_enemy_bullets.configure(SpecConfig.ENEMY_BULLET_POOL_CAP, true, b_tex)
-	add_child(_enemy_bullets)
+	_world.add_child(_enemy_bullets)
 
 	_fx_pool = FxPoolScript.new()
 	_fx_pool.configure({
@@ -220,22 +351,25 @@ func _build_layers() -> void:
 		"exp_large": _load_pixel_tex("res://assets/sprites/explosion_large_sheet.png"),
 		"hit_spark": _load_pixel_tex("res://assets/sprites/hit_spark.png"),
 	})
-	add_child(_fx_pool)
+	_world.add_child(_fx_pool)
 
 	var wing_tex := _load_pixel_tex("res://assets/sprites/wingman_pod.png")
 	for _w in range(4):
 		var wsp := _make_sprite(wing_tex, SpecConfig.Z_PLAYER - 1, true)
 		wsp.hframes = 2; wsp.visible = false
-		add_child(wsp)
+		_world.add_child(wsp)
 		_wingmen.append(wsp)
 
+	var font_atlas := _load_pixel_tex("res://assets/sprites/pixel_font_atlas.png")
 	_pickup_mgr = PickupManagerScript.new()
 	_pickup_mgr.configure({
 		"item_p": _load_pixel_tex("res://assets/sprites/item_power_p.png"),
 		"item_gold": _load_pixel_tex("res://assets/sprites/item_gold_bar.png"),
 		"item_b": _load_pixel_tex("res://assets/sprites/item_bomb_b.png"),
+		"font_atlas": font_atlas,
+		"hd_font": _hd_font,
 	})
-	add_child(_pickup_mgr)
+	_world.add_child(_pickup_mgr)
 
 	var bomber_tex := _load_pixel_tex("res://assets/sprites/enemy_bomber.png")
 	var fighter_tex := _load_pixel_tex("res://assets/sprites/enemy_fighter.png")
@@ -250,23 +384,27 @@ func _build_layers() -> void:
 		"tank_body": _load_pixel_tex("res://assets/sprites/tank_body.png"),
 		"tank_turret": _load_pixel_tex("res://assets/sprites/tank_turret.png"),
 	}, flash_sh, _enemy_bullets, _fx_pool, _pickup_mgr)
-	add_child(_enemy_mgr)
+	_world.add_child(_enemy_mgr)
 
 	var turret_tex := _load_pixel_tex("res://assets/sprites/boss1_turret.png")
 	_boss_tex_map = {}
 	for bi in range(1, 9):
 		var bk: String = "boss%d" % bi
 		var f2_name: String = "boss1_form2_mecha.png" if bi == 1 else ("boss%d_form2.png" % bi)
+		var em1_path: String = "res://assets/sprites/boss%d_form1_emissive.png" % bi
+		var em2_path: String = "res://assets/sprites/boss%d_form2_emissive.png" % bi
 		_boss_tex_map[bk] = {
 			"form1": _load_pixel_tex("res://assets/sprites/boss%d_form1.png" % bi),
 			"form1_shadow": _load_pixel_tex("res://assets/sprites/boss%d_form1_shadow.png" % bi),
+			"form1_emissive": _load_optional_tex(em1_path),
 			"turret": turret_tex,
 			"form2": _load_pixel_tex("res://assets/sprites/" + f2_name),
 			"form2_shadow": _load_pixel_tex("res://assets/sprites/boss%d_form2_shadow.png" % bi),
+			"form2_emissive": _load_optional_tex(em2_path),
 		}
 	_boss = BossControllerScript.new()
 	_boss.configure(_boss_tex_map["boss1"], flash_sh, _enemy_bullets, _fx_pool)
-	add_child(_boss)
+	_world.add_child(_boss)
 
 	_special_fx = SpecialFxScript.new()
 	_special_fx.configure({
@@ -280,21 +418,23 @@ func _build_layers() -> void:
 		"katana": _load_pixel_tex("res://assets/sprites/vfx_katana_sheet.png"),
 		"smoke": _load_pixel_tex("res://assets/sprites/vfx_smoke_burst_sheet.png"),
 	})
-	add_child(_special_fx)
+	_world.add_child(_special_fx)
 
 	_hud = HudLayerScript.new()
+	_hud.configure_icons(_load_pixel_tex("res://assets/sprites/hud_bomb_icon.png"), font_atlas, _hd_font)
 	add_child(_hud)
 
 	_menu = MenuOverlayScript.new()
-	_menu.configure(_fighters, _fighter_sheets)
+	_menu.configure(_fighters, _fighter_sheets, font_atlas, _hd_font, _logo_tex)
 	add_child(_menu)
 
 	_set_fighter_idx(1)
+	_sync_bg_tiles()
 	_sync_shadow()
 	_sync_wingmen()
 
 func _load_sfx() -> void:
-	if _verify_all_mode or _capture_tag != "":
+	if _verify_all_mode or _capture_tag != "" or _bench_gl_mode:
 		return
 	for key in ["shot", "exp_small", "exp_large", "pickup", "bomb", "warning"]:
 		var res_p: String = "res://assets/sfx/" + str(key) + ".wav"
@@ -325,6 +465,15 @@ func _play_sfx(key: String) -> void:
 		if not ap.playing or key != "shot":
 			ap.play()
 
+func _load_optional_tex(res_path: String) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var loaded := load(res_path)
+		if loaded is Texture2D:
+			return loaded
+	if FileAccess.file_exists(res_path):
+		return _load_pixel_tex(res_path)
+	return null
+
 func _load_pixel_tex(res_path: String) -> Texture2D:
 	if ResourceLoader.exists(res_path):
 		var loaded := load(res_path)
@@ -344,8 +493,9 @@ func _make_sprite(tex: Texture2D, z_val: int, is_centered: bool) -> Sprite2D:
 	var sp := Sprite2D.new()
 	sp.texture = tex
 	sp.centered = is_centered
+	sp.scale = Vector2.ONE * SpecConfig.ASSET_INV_SCALE
 	sp.z_index = z_val
-	sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	sp.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	return sp
 
 func _get_fighter() -> Dictionary:
@@ -366,6 +516,9 @@ func _set_fighter(fid: String) -> void:
 			_set_fighter_idx(i)
 			return
 
+func _diff_name() -> String:
+	return SpecConfig.DIFF_NAMES[_diff_idx]
+
 func _enter_title() -> void:
 	_game_state = "TITLE"
 	_player.visible = false
@@ -380,24 +533,26 @@ func _enter_title() -> void:
 	_boss.reset()
 	_special_fx.clear_all()
 	var bg0: Texture2D = _bg_textures[str(_stages[0]["backdrop"])]
-	_bg_a.texture = bg0; _bg_b.texture = bg0
+	_bg_a.texture = bg0; _bg_b.texture = bg0; _bg_c.texture = bg0
 	_cloud_a.modulate = Color(1.0, 1.0, 1.0, 0.52)
 	_cloud_b.modulate = Color(1.0, 1.0, 1.0, 0.52)
+	_cloud_c.modulate = Color(1.0, 1.0, 1.0, 0.52)
 	_music.play_track("stage1", 0.35)
-	_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, 0.0)
+	_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, 0.0, _diff_name())
 
 func _enter_select() -> void:
 	_game_state = "SELECT"
+	_paused = false
 	_player.visible = false
 	_shadow.visible = false
 	_hitbox_dot.visible = false
 	for w in _wingmen: w.visible = false
 	_hud.visible = false
-	_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, 0.0)
+	_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, 0.0, _diff_name())
 
 func _start_campaign_from_select() -> void:
 	_hud.visible = true
-	_menu.update_menu("NONE", _fighter_idx, _god_mode, _music.muted, 0.0)
+	_menu.update_menu("NONE", _fighter_idx, _god_mode, _music.muted, 0.0, _diff_name())
 	restart_game()
 
 func _load_stage(idx: int) -> void:
@@ -406,9 +561,11 @@ func _load_stage(idx: int) -> void:
 	var bg_tex: Texture2D = _bg_textures[str(st["backdrop"])]
 	_bg_a.texture = bg_tex
 	_bg_b.texture = bg_tex
+	_bg_c.texture = bg_tex
 	var ca: float = float(st["cloud_alpha"])
 	_cloud_a.modulate = Color(1.0, 1.0, 1.0, ca)
 	_cloud_b.modulate = Color(1.0, 1.0, 1.0, ca)
+	_cloud_c.modulate = Color(1.0, 1.0, 1.0, ca)
 
 	_stage_t = 0.0
 	_event_idx = 0
@@ -418,13 +575,17 @@ func _load_stage(idx: int) -> void:
 	_prop_spawned = false
 	_story_prop_sp.visible = false
 	_stage_gold_count = 0
+	_combo_count = 0
+	_combo_t = 0.0
+	_stage_max_combo = 0
+	_stage_no_miss = true
 	_result_t = 0.0
 	_game_state = "PLAYING"
 	_mission_t = 1.65
 	_mission_data = {
 		"num": int(st["mission_num"]),
-		"id": str(st["id"]),
-		"title": str(st["title"]),
+		"id": "%d-%d" % [_loop_num, _stage_idx + 1],
+		"title": str(st["title"]) + (" (LOOP 2)" if _loop_num > 1 else ""),
 		"target_name": str(st["target_name"]),
 		"target_desc": str(st["target_desc"]),
 	}
@@ -441,12 +602,19 @@ func _load_stage(idx: int) -> void:
 	_push_hud(0.0)
 
 func restart_game() -> void:
+	_paused = false
 	_score = 0
 	_extra_life_awarded = false
+	_extra_life_awarded_2 = false
 	_stages_cleared = 0
-	_power_level = 2
-	_bombs = 3
-	_lives = 3
+	_loop_num = 1
+	_continues_used = 0
+	_continue_t = 0.0
+	_rank = 0.0
+	_low_power_supply_cd = SpecConfig.RED_SUPPLY_INTERVAL
+	_power_level = SpecConfig.START_POWER_LEVEL # Authentic LV.0: 0 wingmen, base twin vulcan!
+	_bombs = SpecConfig.DIFF_START_BOMBS[_diff_idx] # EASY=3, NORMAL/ARCADE=2 starting bombs!
+	_lives = SpecConfig.START_LIVES             # Authentic 3 starting lives!
 	_invuln_t = 1.5
 	_body_bump_cd = 0.0
 	_bomb_cd = 0.0
@@ -459,7 +627,7 @@ func restart_game() -> void:
 	_player.visible = true
 	_shadow.visible = true
 	_hud.visible = true
-	_menu.update_menu("NONE", _fighter_idx, _god_mode, _music.muted, 0.0)
+	_menu.update_menu("NONE", _fighter_idx, _god_mode, _music.muted, 0.0, _diff_name())
 	_player_bullets.clear_all()
 	_fx_pool.clear_all()
 	_special_fx.clear_all()
@@ -467,22 +635,82 @@ func restart_game() -> void:
 	_sync_shadow()
 	_sync_wingmen()
 
+func _setup_bench_gl() -> void:
+	# Peak Stage 1-8 Form 2 danmaku scene for real OpenGL draw-call & batching verification!
+	var dt: float = 1.0 / 60.0
+	_diff_idx = 1
+	_god_mode = true
+	_show_perf = true
+	_set_fighter("SHINDEN")
+	restart_game()
+	_load_stage(7)
+	_mission_t = 0.0
+	_power_level = 4
+	_combo_count = 15
+	_combo_t = 2.0
+	_sync_wingmen()
+	var st: Dictionary = _stages[7]
+	_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], int(st["boss_hp"]), int(st["pattern_style"]))
+	_boss_spawned = true
+	for _i in range(155):
+		_step_simulation(dt, false, false)
+	_boss.apply_bomb_damage(int(st["boss_hp"]) / 2 + 12, _on_boss_event)
+	for _i in range(210):
+		_step_simulation(dt, false, false)
+	for _i in range(6):
+		_step_simulation(dt, false, true)
+	_pickup_mgr.spawn_gold_bar(Vector2(66.0, 186.0), 0.0)
+	_pickup_mgr.spawn_popup(Vector2(112.0, 150.0), "10 ACE!", Color(1.0, 0.94, 0.36))
+	_push_hud(dt)
+
 func _setup_capture() -> void:
 	var dt: float = 1.0 / 60.0
-	if _capture_tag == "title":
+	if _capture_tag == "title" or _capture_tag == "iphone16_title":
 		_god_mode = true
 		_enter_title()
 		for _i in range(45):
 			_scroll_menu_bg(dt)
-		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, 0.25)
+		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, 0.25, _diff_name())
 		return
-	if _capture_tag == "select":
+	if _capture_tag == "select" or _capture_tag == "iphone16_select":
 		_god_mode = true
 		_set_fighter_idx(5) # Highlight J7W1 Shinden to showcase new fighter & maxed bars!
 		_enter_select()
 		for _i in range(30):
 			_scroll_menu_bg(dt)
-		_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, 0.15)
+		_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, 0.15, _diff_name())
+		return
+	if _capture_tag == "iphone16" or _capture_tag == "android":
+		_touch_ui_enabled = true
+		_set_fighter("P-51")
+		restart_game()
+		_load_stage(0)
+		_mission_t = 0.0
+		_score = 128400
+		_power_level = 3
+		_bombs = 3
+		_combo_count = 14
+		_combo_t = 5.0
+		_invuln_t = 99.0
+		_show_perf = true
+		_perf_fps_cached = 120 if _capture_tag == "iphone16" else 90
+		_perf_dc_cached = 24
+		var st_m: Dictionary = _stages[0]
+		var bg_o: Texture2D = _bg_textures[str(st_m["act2_backdrop"])]
+		_bg_a.texture = bg_o; _bg_b.texture = bg_o; _bg_c.texture = bg_o
+		_cloud_a.modulate = Color(1.0, 1.0, 1.0, 0.50)
+		_cloud_b.modulate = Color(1.0, 1.0, 1.0, 0.50)
+		_cloud_c.modulate = Color(1.0, 1.0, 1.0, 0.50)
+		_boss.start_stage_boss(_boss_tex_map[str(st_m["boss_key"])], int(st_m["boss_hp"]), int(st_m["pattern_style"]))
+		_boss_spawned = true
+		for _i in range(150):
+			_step_simulation(dt, false, false)
+		_pickup_mgr.spawn_power_p(Vector2(58.0, 178.0), 0.1)
+		_pickup_mgr.spawn_gold_bar(Vector2(168.0, 194.0), 0.0)
+		_charge_t = float(_get_fighter()["charge_dur"])
+		for _i in range(32):
+			_step_simulation(dt, false, true)
+		_push_hud(dt)
 		return
 	if _capture_tag.begins_with("vfx_"):
 		var fkey: String = _capture_tag.substr(4).to_upper()
@@ -524,6 +752,23 @@ func _setup_capture() -> void:
 			_step_simulation(dt, false, true)
 		return
 
+	if _capture_tag == "items":
+		# Showcase redesigned winged P, winged B, 3D Gold Bar, sculpted HUD bomb icons, & LV.0->LV.1!
+		_set_fighter("P-51")
+		restart_game()
+		_mission_t = 0.0
+		_power_level = 2
+		_bombs = 4
+		_pickup_mgr.spawn_power_p(Vector2(68.0, 146.0), 0.1)
+		_pickup_mgr.spawn_bomb_b(Vector2(156.0, 146.0))
+		_pickup_mgr.spawn_gold_bar(Vector2(94.0, 192.0), 0.0)
+		_pickup_mgr.spawn_gold_bar(Vector2(130.0, 192.0), 0.45)
+		_pickup_mgr.spawn_popup(Vector2(112.0, 224.0), "POWER UP", Color(1.0, 0.92, 0.36))
+		_enemy_mgr.spawn(EnemyManagerScript.Kind.FIGHTER, Vector2(64.0, 88.0), "P")
+		_enemy_mgr.spawn(EnemyManagerScript.Kind.FIGHTER, Vector2(160.0, 88.0), "")
+		for _i in range(6):
+			_step_simulation(dt, false, true)
+		return
 	if _capture_tag == "mission":
 		_set_fighter("P-38")
 		restart_game()
@@ -544,10 +789,17 @@ func _setup_capture() -> void:
 	var st: Dictionary = _stages[_stage_idx]
 	if st.has("act2_backdrop"):
 		var bg2: Texture2D = _bg_textures[str(st["act2_backdrop"])]
-		_bg_a.texture = bg2; _bg_b.texture = bg2
+		_bg_a.texture = bg2; _bg_b.texture = bg2; _bg_c.texture = bg2
 		var ca2: float = float(st["act2_cloud_alpha"])
 		_cloud_a.modulate = Color(1.0, 1.0, 1.0, ca2)
 		_cloud_b.modulate = Color(1.0, 1.0, 1.0, ca2)
+		_cloud_c.modulate = Color(1.0, 1.0, 1.0, ca2)
+	if idx == 0:
+		_combo_count = 12
+		_combo_t = 5.0
+		_show_perf = true
+		_perf_fps_cached = 60
+		_perf_dc_cached = 22
 	_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], int(st["boss_hp"]), int(st["pattern_style"]))
 	_boss_spawned = true
 	for _i in range(150):
@@ -572,38 +824,44 @@ func _setup_capture() -> void:
 
 func _scroll_menu_bg(delta: float) -> void:
 	_scroll_y = fmod(_scroll_y + 42.0 * delta, float(SpecConfig.VIEWPORT_H))
-	var sy: float = floorf(_scroll_y)
-	_bg_a.position.y = sy
-	_bg_b.position.y = sy - float(SpecConfig.VIEWPORT_H)
 	_cloud_y = fmod(_cloud_y + 68.0 * delta, float(SpecConfig.VIEWPORT_H))
-	var cy: float = floorf(_cloud_y)
-	_cloud_a.position.y = cy
-	_cloud_b.position.y = cy - float(SpecConfig.VIEWPORT_H)
+	_sync_bg_tiles()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _verify_all_mode or _capture_tag != "":
+	if _verify_all_mode or _capture_tag != "" or _bench_gl_mode:
 		return
+	var inv_xform: Transform2D = get_canvas_transform().affine_inverse()
 	if event is InputEventScreenTouch:
 		_touch_ui_enabled = true
 		var te: InputEventScreenTouch = event
-		var vp_pos: Vector2 = te.position
+		var vp_pos: Vector2 = inv_xform * te.position
 		if te.pressed:
 			if _game_state == "TITLE":
-				if vp_pos.y >= 242.0 and vp_pos.y <= 259.0:
+				if _menu.title_god_rect.has_point(vp_pos):
 					_god_mode = not _god_mode
 					_play_sfx("pickup")
-				elif vp_pos.y > 259.0 and vp_pos.y <= 282.0:
+				elif _menu.title_diff_rect.has_point(vp_pos):
+					_diff_idx = (_diff_idx + 1) % SpecConfig.DIFF_NAMES.size()
+					_play_sfx("pickup")
+				elif _menu.title_bgm_rect.has_point(vp_pos):
 					_music.toggle_mute()
 				else:
 					_play_sfx("pickup")
 					_enter_select()
 				return
 			if _game_state == "SELECT":
-				if vp_pos.y <= 22.0 and vp_pos.x >= 165.0:
+				if _menu.select_god_rect.has_point(vp_pos):
 					_god_mode = not _god_mode
 					_play_sfx("pickup")
-				elif vp_pos.y >= 234.0 and vp_pos.y <= 290.0:
-					var picked: int = clampi(int((vp_pos.x - 2.0) / 36.5), 0, _fighters.size() - 1)
+				elif _menu.select_diff_rect.has_point(vp_pos):
+					_diff_idx = (_diff_idx + 1) % SpecConfig.DIFF_NAMES.size()
+					_play_sfx("pickup")
+				elif _menu.select_launch_rect.size.x > 0.0 and _menu.select_launch_rect.has_point(vp_pos):
+					_play_sfx("pickup")
+					_start_campaign_from_select()
+				elif _menu.select_roster_rect.has_point(vp_pos):
+					var local_x: float = vp_pos.x - _play_origin.x
+					var picked: int = clampi(int((local_x - 2.0) / 36.5), 0, _fighters.size() - 1)
 					if picked == _fighter_idx:
 						_play_sfx("pickup")
 						_start_campaign_from_select()
@@ -614,18 +872,39 @@ func _unhandled_input(event: InputEvent) -> void:
 					_play_sfx("pickup")
 					_start_campaign_from_select()
 				return
-			if _game_state == "GAME_OVER" or _game_state == "VICTORY":
+			if _game_state == "CONTINUE":
+				_play_sfx("pickup")
+				_use_continue()
+				return
+			if _game_state == "VICTORY":
+				if _loop_num == 1 and _hud.btn_loop2_rect.has_point(vp_pos):
+					_loop_num = 2
+					_load_stage(0)
+				else:
+					_enter_select()
+				return
+			if _game_state == "GAME_OVER":
 				_enter_select()
 				return
 			if _game_state == "PLAYING":
-				# Top GOD pill tap toggles God Mode; bottom-right [BOMB] & [CHG] buttons
-				if vp_pos.y <= 18.0 and vp_pos.x >= 128.0 and vp_pos.x <= 170.0:
+				if _hud.btn_pause_rect.size.x > 0.0 and _hud.btn_pause_rect.has_point(vp_pos):
+					_paused = not _paused
+					_play_sfx("pickup")
+					return
+				if _paused:
+					_paused = false
+					_play_sfx("pickup")
+					return
+				if _hud.btn_mute_rect.size.x > 0.0 and _hud.btn_mute_rect.has_point(vp_pos):
+					_music.toggle_mute()
+					return
+				if _hud.btn_god_rect.has_point(vp_pos):
 					_god_mode = not _god_mode
 					_play_sfx("pickup")
-				elif vp_pos.y >= 292.0 and vp_pos.x >= 184.0:
+				elif _hud.btn_bomb_rect.has_point(vp_pos):
 					trigger_bomb()
-				elif vp_pos.y >= 292.0 and vp_pos.x >= 150.0 and vp_pos.x < 184.0:
-					if _charge_t >= float(_get_fighter()["charge_dur"]):
+				elif _hud.btn_chg_rect.has_point(vp_pos):
+					if _power_level > 0 and _charge_t >= float(_get_fighter()["charge_dur"]):
 						_touch_charge_release_queued = true
 				elif _touch_drag_id == -1:
 					_touch_drag_id = te.index
@@ -636,11 +915,30 @@ func _unhandled_input(event: InputEvent) -> void:
 				_touch_active = false
 	elif event is InputEventScreenDrag:
 		var de: InputEventScreenDrag = event
-		if de.index == _touch_drag_id and _game_state == "PLAYING":
-			_touch_delta += de.relative
+		if de.index == _touch_drag_id and _game_state == "PLAYING" and not _paused:
+			_touch_delta += inv_xform.basis_xform(de.relative)
 
 func _process(delta: float) -> void:
 	if _verify_all_mode:
+		return
+	if _bench_gl_mode:
+		if _capture_frames == 0:
+			_bench_t0_usec = Time.get_ticks_usec()
+		_capture_frames += 1
+		_step_simulation(1.0 / 60.0, false, true)
+		if _capture_frames >= 30:
+			var elapsed_s: float = maxf(0.001, float(Time.get_ticks_usec() - _bench_t0_usec) / 1000000.0)
+			var meas_fps: float = float(_capture_frames) / elapsed_s
+			var dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+			var prims: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+			var objs: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
+			var eb: int = _enemy_bullets.get_active_count()
+			var pb: int = _player_bullets.get_active_count()
+			var ok_gl: bool = (dc <= 48 and eb >= 150)
+			print("[BENCH_GL] draw_calls=", dc, " primitives=", prims, " objects=", objs,
+				" active_enemy=", eb, " active_player=", pb, " avg_fps=", snappedf(meas_fps, 0.1),
+				" eng_fps=", Engine.get_frames_per_second(), " PASS=", ok_gl)
+			get_tree().quit(0 if ok_gl else 1)
 		return
 	if _capture_tag != "":
 		_capture_frames += 1
@@ -651,16 +949,21 @@ func _process(delta: float) -> void:
 	var dt: float = minf(delta, 0.05)
 	_music.step(dt)
 
-	# Global toggles available everywhere: M = Mute BGM, G = Toggle God Mode
+	# Global toggles available everywhere: M = Mute BGM, G = Toggle God Mode, F3 = Live FPS/DC HUD
 	if _just_pressed(KEY_M):
 		_music.toggle_mute()
 	if _just_pressed(KEY_G):
 		_god_mode = not _god_mode
 		_play_sfx("pickup")
+	if _just_pressed(KEY_F3):
+		_show_perf = not _show_perf
 
 	if _game_state == "TITLE":
 		_scroll_menu_bg(dt)
-		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, dt)
+		if _just_pressed(KEY_D):
+			_diff_idx = (_diff_idx + 1) % SpecConfig.DIFF_NAMES.size()
+			_play_sfx("pickup")
+		_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, dt, _diff_name())
 		if _just_pressed(KEY_SPACE) or _just_pressed(KEY_ENTER) or _just_pressed(KEY_Z):
 			_play_sfx("pickup")
 			_enter_select()
@@ -668,12 +971,15 @@ func _process(delta: float) -> void:
 
 	if _game_state == "SELECT":
 		_scroll_menu_bg(dt)
-		if _just_pressed(KEY_LEFT) or _just_pressed(KEY_A):
+		if _just_pressed(KEY_LEFT):
 			_set_fighter_idx(_fighter_idx - 1)
 			_play_sfx("shot")
-		elif _just_pressed(KEY_RIGHT) or _just_pressed(KEY_D):
+		elif _just_pressed(KEY_RIGHT):
 			_set_fighter_idx(_fighter_idx + 1)
 			_play_sfx("shot")
+		elif _just_pressed(KEY_D):
+			_diff_idx = (_diff_idx + 1) % SpecConfig.DIFF_NAMES.size()
+			_play_sfx("pickup")
 		elif _just_pressed(KEY_ESCAPE):
 			_enter_title()
 			return
@@ -681,7 +987,7 @@ func _process(delta: float) -> void:
 			_play_sfx("pickup")
 			_start_campaign_from_select()
 			return
-		_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, dt)
+		_menu.update_menu("SELECT", _fighter_idx, _god_mode, _music.muted, dt, _diff_name())
 		return
 
 	# Active gameplay hotkeys
@@ -707,8 +1013,33 @@ func _process(delta: float) -> void:
 			var st_cur: Dictionary = _stages[_stage_idx]
 			_stage_t = float(st_cur["warning_t"])
 
+	if _game_state == "CONTINUE":
+		_continue_t -= dt
+		if _just_pressed(KEY_SPACE) or _just_pressed(KEY_ENTER) or _just_pressed(KEY_Z):
+			_use_continue()
+			return
+		if _continue_t <= 0.0:
+			_game_state = "GAME_OVER"
+			_banner_text = "GAME OVER"
+			_banner_sub = "PRESS R FOR SELECT"
+			_banner_t = 99.0
+		_push_hud(dt)
+		return
+
+	if _game_state == "VICTORY" and _loop_num == 1 and (_just_pressed(KEY_SPACE) or _just_pressed(KEY_ENTER)):
+		_loop_num = 2
+		_load_stage(0)
+		return
+
 	if _just_pressed(KEY_R) and (_game_state == "GAME_OVER" or _game_state == "VICTORY"):
 		_enter_select()
+		return
+
+	if _just_pressed(KEY_P) and _game_state == "PLAYING":
+		_paused = not _paused
+		_play_sfx("pickup")
+	if _paused and _game_state == "PLAYING":
+		_push_hud(dt)
 		return
 
 	if (_just_pressed(KEY_X) or _just_pressed(KEY_B) or _just_pressed(KEY_K)) and _game_state == "PLAYING":
@@ -762,34 +1093,33 @@ func _fire_main_vulcan(f: Dictionary) -> void:
 	var v_up := Vector2(0.0, -spd)
 	var p: Vector2 = _player.position
 	_special_fx.trigger_muzzle(p + Vector2(0.0, -14.0))
+	# Authentic 5-tier scaling: LV.0 = base twin vulcan only; LV.1..LV.4 progressively widen/intensify!
+	_player_bullets.spawn(p + Vector2(-5.0, -14.0), v_up, vkind, 1)
+	_player_bullets.spawn(p + Vector2(5.0, -14.0), v_up, vkind, 1)
+	if _power_level <= 0:
+		return
 	match pat:
 		"spread_fan", "wide_fan":
 			var ang_step: float = 0.14 if pat == "wide_fan" else 0.10
-			_player_bullets.spawn(p + Vector2(-5.0, -14.0), v_up, vkind, 1)
-			_player_bullets.spawn(p + Vector2(5.0, -14.0), v_up, vkind, 1)
+			if _power_level >= 1:
+				_player_bullets.spawn(p + Vector2(0.0, -16.0), v_up, vkind, 1)
 			if _power_level >= 2:
 				_player_bullets.spawn(p + Vector2(-10.0, -10.0), v_up.rotated(-ang_step), vkind, 1)
 				_player_bullets.spawn(p + Vector2(10.0, -10.0), v_up.rotated(ang_step), vkind, 1)
 			if _power_level >= 4:
-				_player_bullets.spawn(p + Vector2(0.0, -17.0), v_up, vkind, 1)
 				_player_bullets.spawn(p + Vector2(-14.0, -6.0), v_up.rotated(-ang_step * 1.7), vkind, 1)
 				_player_bullets.spawn(p + Vector2(14.0, -6.0), v_up.rotated(ang_step * 1.7), vkind, 1)
 		"heavy_pierce":
-			_player_bullets.spawn(p + Vector2(-6.0, -14.0), v_up, vkind, 1)
-			_player_bullets.spawn(p + Vector2(6.0, -14.0), v_up, vkind, 1)
-			if _power_level >= 2:
-				_player_bullets.spawn(p + Vector2(0.0, -17.0), v_up * 1.06, vkind, 2)
-			if _power_level >= 4:
-				_player_bullets.spawn(p + Vector2(-13.0, -8.0), v_up, vkind, 1)
-				_player_bullets.spawn(p + Vector2(13.0, -8.0), v_up, vkind, 1)
+			if _power_level >= 1:
+				_player_bullets.spawn(p + Vector2(0.0, -17.0), v_up * 1.06, vkind, 1 if _power_level < 3 else 2)
+			if _power_level >= 3:
+				_player_bullets.spawn(p + Vector2(-12.0, -9.0), v_up, vkind, 1)
+				_player_bullets.spawn(p + Vector2(12.0, -9.0), v_up, vkind, 1)
 		_:
-			# Thick arcade plasma twin/quad columns (P-38 iconic wide violet stream / P-51 / Bf-109 emerald!)
-			_player_bullets.spawn(p + Vector2(-5.0, -14.0), v_up, vkind, 1)
-			_player_bullets.spawn(p + Vector2(5.0, -14.0), v_up, vkind, 1)
 			if _power_level >= 2:
 				_player_bullets.spawn(p + Vector2(-12.0, -10.0), v_up.rotated(-0.04), vkind, 1)
 				_player_bullets.spawn(p + Vector2(12.0, -10.0), v_up.rotated(0.04), vkind, 1)
-			if _power_level >= 4:
+			if _power_level >= 3:
 				_player_bullets.spawn(p + Vector2(0.0, -17.0), v_up * 1.05, vkind, 1)
 
 func _fire_wingman_subweapons(f: Dictionary) -> void:
@@ -829,14 +1159,8 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 	_music.step(delta)
 	var scroll_spd: float = SpecConfig.BOSS_SCROLL_SPEED if _boss.is_active() else SpecConfig.CRUISE_SCROLL_SPEED
 	_scroll_y = fmod(_scroll_y + scroll_spd * delta, float(SpecConfig.VIEWPORT_H))
-	var sy: float = floorf(_scroll_y)
-	_bg_a.position.y = sy
-	_bg_b.position.y = sy - float(SpecConfig.VIEWPORT_H)
-
 	_cloud_y = fmod(_cloud_y + (SpecConfig.CLOUD_SCROLL_SPEED if not _boss.is_active() else 42.0) * delta, float(SpecConfig.VIEWPORT_H))
-	var cy: float = floorf(_cloud_y)
-	_cloud_a.position.y = cy
-	_cloud_b.position.y = cy - float(SpecConfig.VIEWPORT_H)
+	_sync_bg_tiles()
 
 	if _mission_t > 0.0:
 		_mission_t = maxf(0.0, _mission_t - delta)
@@ -859,8 +1183,9 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 				_load_stage(_stage_idx + 1)
 			else:
 				_game_state = "VICTORY"
-				_banner_text = "ALL CLEAR!"
-				_banner_sub = "PRESS R FOR SELECT"
+				var one_cc: String = "1CC " if _continues_used == 0 else ""
+				_banner_text = (one_cc + "LOOP 1 CLEAR!") if _loop_num == 1 else (one_cc + "ALL CLEAR!")
+				_banner_sub = "SPACE:LOOP 2  R:SELECT" if _loop_num == 1 else "PRESS R FOR SELECT"
 				_banner_t = 99.0
 		_fx_pool.step(delta)
 		_push_hud(delta)
@@ -886,7 +1211,6 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 			_touch_delta = Vector2.ZERO
 		_player.position.x = clampf(_player.position.x, SpecConfig.PLAYER_MARGIN_X, float(SpecConfig.VIEWPORT_W) - SpecConfig.PLAYER_MARGIN_X)
 		_player.position.y = clampf(_player.position.y, SpecConfig.PLAYER_MARGIN_Y_TOP, float(SpecConfig.VIEWPORT_H) - SpecConfig.PLAYER_MARGIN_Y_BOT)
-		_player.position = _player.position.round()
 
 		_bank_val = move_toward(_bank_val, move.x * 2.0, SpecConfig.BANK_RATE * delta)
 		var frame_idx: int = clampi(int(round(_bank_val)) + 2, 0, 4)
@@ -897,16 +1221,23 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 		_hitbox_dot.visible = Input.is_key_pressed(KEY_SHIFT) or (_capture_tag != "" and _capture_tag != "title" and _capture_tag != "select")
 		_sync_shadow()
 
+		# Psikyo Rank gently climbs while surviving with high power!
+		_rank = minf(1.0, _rank + (0.004 + float(_power_level) * 0.002) * delta)
+
+		# Authentic striker.mp4 00:40 rule: Charge Attack requires at least 1 wingman (_power_level > 0)!
 		var req_charge: float = float(f["charge_dur"])
-		if firing:
-			_charge_t = minf(req_charge, _charge_t + delta)
-		elif _was_holding_fire and _charge_t >= req_charge:
-			_release_charge_attack()
-			_charge_t = 0.0
+		if _power_level > 0:
+			if firing:
+				_charge_t = minf(req_charge, _charge_t + delta)
+			elif _was_holding_fire and _charge_t >= req_charge:
+				_release_charge_attack()
+				_charge_t = 0.0
+			else:
+				_charge_t = maxf(0.0, _charge_t - delta * 2.5)
 		else:
-			_charge_t = maxf(0.0, _charge_t - delta * 2.5)
+			_charge_t = 0.0
 		_was_holding_fire = firing
-		_special_fx.set_charge_visual(clampf(_charge_t / maxf(0.1, req_charge), 0.0, 1.0), _player.position)
+		_special_fx.set_charge_visual(clampf(_charge_t / maxf(0.1, req_charge), 0.0, 1.0) if _power_level > 0 else 0.0, _player.position)
 
 		_fire_cd = maxf(0.0, _fire_cd - delta)
 		_missile_cd = maxf(0.0, _missile_cd - delta)
@@ -921,18 +1252,26 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 
 	_step_wingman_charge_choreography(delta)
 	_body_bump_cd = maxf(0.0, _body_bump_cd - delta)
+	if _combo_t > 0.0:
+		_combo_t = maxf(0.0, _combo_t - delta)
+		if _combo_t <= 0.0:
+			_combo_count = 0
 	_wingman_anim_t += delta
 	_sync_wingmen()
 
+	# Smooth Difficulty x Stage-Escalation x Rank speed & cadence scaling (calibrated to striker.mp4/striker2.mp4!)
+	var stage_spd_scale: float = 0.90 + float(_stage_idx) * 0.03
+	var spd_mult: float = SpecConfig.DIFF_SPEED_MULT[_diff_idx] * stage_spd_scale * (0.94 + _rank * 0.14) * (1.20 if _loop_num > 1 else 1.0)
+	var fire_cd_mult: float = SpecConfig.DIFF_FIRE_CD_MULT[_diff_idx]
 	var homing_tgt: Dictionary = _get_nearest_combat_target(_player.position)
 	_player_bullets.step(delta, bool(homing_tgt["found"]), homing_tgt["pos"])
-	_enemy_mgr.step(delta, _player.position, _player_bullets, _on_enemy_killed, _on_enemy_body_bump)
-	_boss.step(delta, _player.position, _player_bullets, _on_boss_event)
+	_enemy_mgr.step(delta, _player.position, _player_bullets, _on_enemy_killed, _on_enemy_body_bump, spd_mult, _loop_num > 1, fire_cd_mult)
+	_boss.step(delta, _player.position, _player_bullets, _on_boss_event, spd_mult, fire_cd_mult)
 	_pickup_mgr.step(delta, _player.position, _on_pickup_collected)
 	_special_fx.step(delta, _player.position, _enemy_bullets, _fx_pool, _on_special_damage_tick)
 	_enemy_bullets.step(delta)
 	_fx_pool.step(delta)
-	position = _fx_pool.get_shake_offset()
+	_world.position = _play_origin + _fx_pool.get_shake_offset()
 
 	if _game_state == "PLAYING" and not _god_mode and _invuln_t <= 0.0:
 		if _enemy_bullets.check_point_hit(_player.position, float(SpecConfig.PLAYER_HITBOX_PX) * 0.5):
@@ -940,8 +1279,14 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 
 	if not _extra_life_awarded and _score >= SpecConfig.EXTRA_LIFE_SCORE:
 		_extra_life_awarded = true
-		_lives += 1
-		_pickup_mgr.spawn_popup(_player.position + Vector2(0.0, -14.0), "1UP", Color(0.4, 1.0, 0.5))
+		_lives = mini(SpecConfig.MAX_LIVES, _lives + 1)
+		_play_sfx("pickup")
+		_pickup_mgr.spawn_popup(_player.position + Vector2(0.0, -14.0), "1UP!", Color(0.4, 1.0, 0.5))
+	elif not _extra_life_awarded_2 and _score >= SpecConfig.EXTRA_LIFE_SCORE_2:
+		_extra_life_awarded_2 = true
+		_lives = mini(SpecConfig.MAX_LIVES, _lives + 1)
+		_play_sfx("pickup")
+		_pickup_mgr.spawn_popup(_player.position + Vector2(0.0, -14.0), "1UP!", Color(0.4, 1.0, 0.5))
 
 	_push_hud(delta)
 
@@ -953,10 +1298,11 @@ func _step_stage_events(delta: float) -> void:
 	if act2_t > 0.0 and not _act2_switched and _stage_t >= act2_t:
 		_act2_switched = true
 		var bg2: Texture2D = _bg_textures[str(st["act2_backdrop"])]
-		_bg_a.texture = bg2; _bg_b.texture = bg2
+		_bg_a.texture = bg2; _bg_b.texture = bg2; _bg_c.texture = bg2
 		var ca2: float = float(st["act2_cloud_alpha"])
 		_cloud_a.modulate = Color(1.0, 1.0, 1.0, ca2)
 		_cloud_b.modulate = Color(1.0, 1.0, 1.0, ca2)
+		_cloud_c.modulate = Color(1.0, 1.0, 1.0, ca2)
 
 	# Story landmark props (1-2 Surfacing White Submarine; 1-3 Diagonal Overpass Armored Train!)
 	var pe: String = str(st.get("prop_event", ""))
@@ -970,6 +1316,16 @@ func _step_stage_events(delta: float) -> void:
 		else:
 			_story_prop_sp.position = Vector2(-48.0, 110.0)
 			_prop_vel = Vector2(72.0, 32.0)
+
+	# Authentic striker.mp4 03:50 Red Supply Carrier: when power < 2, dispatch crimson P-dropping fighter!
+	if _power_level < 2:
+		_low_power_supply_cd -= delta
+		if _low_power_supply_cd <= 0.0:
+			_low_power_supply_cd = SpecConfig.RED_SUPPLY_INTERVAL
+			var sx: float = 52.0 if (int(_stage_t) & 1) == 0 else 172.0
+			_enemy_mgr.spawn(EnemyManagerScript.Kind.FIGHTER, Vector2(sx, -16.0), "P")
+	else:
+		_low_power_supply_cd = SpecConfig.RED_SUPPLY_INTERVAL
 
 	var events: Array = st["events"]
 	while _event_idx < events.size() and _stage_t >= float(events[_event_idx]["t"]):
@@ -1093,41 +1449,84 @@ func _on_boss_event(ev: String, pts: int, p: Vector2) -> void:
 		# Stage 1-8 Atmospheric Re-entry Crimson Sky transformation for Final Alien Core!
 		if st.has("boss2_backdrop"):
 			var bg_re: Texture2D = _bg_textures[str(st["boss2_backdrop"])]
-			_bg_a.texture = bg_re; _bg_b.texture = bg_re
+			_bg_a.texture = bg_re; _bg_b.texture = bg_re; _bg_c.texture = bg_re
 	elif ev == "dying":
 		_play_sfx("exp_large")
 	elif ev == "defeated":
 		_stages_cleared += 1
 		_game_state = "STAGE_RESULT"
 		_result_t = 0.0
+		var spawned: int = maxi(1, _enemy_mgr.stage_spawned)
+		var shoot_pct: int = clampi(int(roundf(float(_enemy_mgr.stage_kills) / float(spawned) * 100.0)), 0, 100)
+		var medal: String = "GOLD MEDAL" if shoot_pct >= 80 else ("SILVER MEDAL" if shoot_pct >= 50 else "BRONZE MEDAL")
+		var medal_pts: int = 10000 if shoot_pct >= 80 else (5000 if shoot_pct >= 50 else 2000)
+		var no_miss_pts: int = 15000 if _stage_no_miss else 0
+		var stage_bonus: int = _stage_gold_count * 2000 + shoot_pct * 150 + medal_pts + no_miss_pts
+		_score += stage_bonus
 		_result_data = {
-			"stage": str(st["id"]),
+			"stage": "%d-%d" % [_loop_num, _stage_idx + 1],
 			"time": int(_stage_t),
 			"gold": _stage_gold_count,
-			"kills": _enemy_mgr.stage_kills,
+			"shoot_pct": shoot_pct,
+			"max_combo": _stage_max_combo,
+			"no_miss": _stage_no_miss,
+			"bonus": stage_bonus,
+			"medal": medal,
 		}
 		_music.play_track("clear", 0.25)
 
+func _use_continue() -> void:
+	_continues_used += 1
+	_score = 0
+	_extra_life_awarded = false
+	_extra_life_awarded_2 = false
+	_lives = SpecConfig.START_LIVES
+	_bombs = SpecConfig.START_BOMBS
+	_power_level = SpecConfig.START_POWER_LEVEL
+	_rank = maxf(0.0, _rank - 0.5)
+	_game_state = "PLAYING"
+	_player.visible = true
+	_shadow.visible = true
+	_player.position = Vector2(float(SpecConfig.VIEWPORT_W) * 0.5, 266.0)
+	_invuln_t = 2.5
+	_enemy_bullets.clear_all()
+	_banner_text = ""
+	_banner_sub = ""
+	_banner_t = 0.0
+	_sync_wingmen()
+
 func _on_player_killed() -> void:
-	_fx_pool.spawn_large(_player.position, 4.0)
+	var crash_pos: Vector2 = _player.position
+	_fx_pool.spawn_large(crash_pos, 4.0)
 	_play_sfx("exp_large")
 	_lives -= 1
+	_stage_no_miss = false
+	_combo_count = 0
+	_combo_t = 0.0
 	_enemy_bullets.clear_all()
-	_power_level = maxi(1, _power_level - 1)
+	# Authentic Strikers 1945 death penalty: power drops to LV.0 + scatter up to 2 recoverable P items + lower Rank!
+	var dropped_p: int = mini(2, _power_level)
+	_power_level = SpecConfig.START_POWER_LEVEL
+	_charge_t = 0.0
+	_charge_mode = ""
+	_charge_mode_t = 0.0
+	_rank = maxf(0.0, _rank - 0.35)
+	for pi in range(dropped_p):
+		var vx: float = -36.0 if pi == 0 else 36.0
+		_pickup_mgr.spawn_power_p(crash_pos + Vector2(vx * 0.25, -8.0), vx)
+	_sync_wingmen()
 	if _lives <= 0:
-		_game_state = "GAME_OVER"
+		_game_state = "CONTINUE"
+		_continue_t = 9.9
 		_player.visible = false
 		_shadow.visible = false
-		_banner_text = "GAME OVER"
-		_banner_sub = "PRESS R FOR SELECT"
-		_banner_t = 99.0
 	else:
 		_player.position = Vector2(float(SpecConfig.VIEWPORT_W) * 0.5, 266.0)
 		_invuln_t = 2.2
-		_bombs = maxi(_bombs, 3)
+		_bombs = maxi(_bombs, SpecConfig.START_BOMBS)
 
 func _sync_shadow() -> void:
-	_shadow.position = (_player.position + SpecConfig.SHADOW_OFFSET).round()
+	_shadow.position = _player.position + SpecConfig.SHADOW_OFFSET
 	_hitbox_dot.position = _player.position
 
 func _sync_wingmen() -> void:
@@ -1144,44 +1543,47 @@ func _sync_wingmen() -> void:
 			match _charge_mode:
 				"p38_lock":
 					if i < _wingman_lock_positions.size():
-						wsp.position = _wingman_lock_positions[i].round()
+						wsp.position = _wingman_lock_positions[i]
 				"p51_shield":
 					var a_s: float = _wingman_anim_t * 14.0 + float(i) * PI * 0.5
-					wsp.position = (_special_fx.shield_pos + Vector2(cos(a_s) * 19.0, sin(a_s) * 19.0)).round()
+					wsp.position = _special_fx.shield_pos + Vector2(cos(a_s) * 19.0, sin(a_s) * 19.0)
 				"spit_fork":
-					# Gather directly ABOVE Spitfire nose in crisp V-wing crest!
 					var crest: Array[Vector2] = [Vector2(-18.0, -24.0), Vector2(-6.0, -32.0), Vector2(6.0, -32.0), Vector2(18.0, -24.0)]
-					wsp.position = (_player.position + crest[i]).round()
+					wsp.position = _player.position + crest[i]
 				"bf109_orbit":
-					# High-speed orbiting formation around Bf-109 focusing Boss!
 					var a_o: float = _wingman_anim_t * 10.5 + float(i) * PI * 0.5
-					wsp.position = (_player.position + Vector2(cos(a_o) * 28.0, sin(a_o) * 18.0 - 16.0)).round()
+					wsp.position = _player.position + Vector2(cos(a_o) * 28.0, sin(a_o) * 18.0 - 16.0)
 				"zero_rush":
-					# Aggressive forward rush ~90px ahead into point-blank range!
 					var rush_x: Array[float] = [-24.0, -8.0, 8.0, 24.0]
 					var rush_y: float = clampf(_player.position.y - 96.0, 74.0, 220.0)
-					wsp.position = Vector2(_player.position.x + rush_x[i], rush_y + absf(rush_x[i]) * 0.35).round()
+					wsp.position = Vector2(_player.position.x + rush_x[i], rush_y + absf(rush_x[i]) * 0.35)
 				"shinden_sweep":
-					# Wide lateral sweep stretching across both flanks of the screen!
 					var sw: float = 0.55 + 0.45 * absf(sin(_charge_mode_t * 5.0))
 					var sx: Array[float] = [-34.0, 34.0, -64.0, 64.0]
 					var sy: Array[float] = [-16.0, -16.0, -6.0, -6.0]
-					wsp.position = Vector2(clampf(_player.position.x + sx[i] * sw, 14.0, 210.0), _player.position.y + sy[i]).round()
+					wsp.position = Vector2(clampf(_player.position.x + sx[i] * sw, 14.0, 210.0), _player.position.y + sy[i])
 		else:
-			wsp.position = (_player.position + offsets[i] + Vector2(0.0, bob)).round()
+			wsp.position = _player.position + offsets[i] + Vector2(0.0, bob)
 
 func _push_hud(delta: float) -> void:
+	if _show_perf:
+		_perf_sample_t += delta
+		if _perf_sample_t >= 0.25:
+			_perf_sample_t = 0.0
+			_perf_fps_cached = int(Engine.get_frames_per_second())
+			_perf_dc_cached = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 	var req_charge: float = float(_get_fighter()["charge_dur"])
 	_hud.update_state({
 		"score": _score,
 		"lives": _lives,
 		"bombs": _bombs,
 		"power": _power_level,
-		"stage": str(_stages[_stage_idx]["id"]),
+		"stage": "%d-%d" % [_loop_num, _stage_idx + 1],
 		"fighter": _fighter_id,
 		"muted": _music.muted if _music != null else false,
 		"god_mode": _god_mode,
-		"charge": clampf(_charge_t / maxf(0.1, req_charge), 0.0, 1.0),
+		"paused": _paused,
+		"charge": clampf(_charge_t / maxf(0.1, req_charge), 0.0, 1.0) if _power_level > 0 else 0.0,
 		"boss_active": _boss.is_active(),
 		"boss_hp": _boss.get_hp_ratio(),
 		"boss_form2": _boss.state == BossControllerScript.State.FORM_2,
@@ -1191,11 +1593,31 @@ func _push_hud(delta: float) -> void:
 		"result_data": _result_data,
 		"mission_active": _mission_t > 0.0 and _game_state == "PLAYING",
 		"mission_data": _mission_data,
+		"continue_active": _game_state == "CONTINUE",
+		"continue_sec": maxi(0, int(ceilf(_continue_t))),
+		"victory_loop1": _game_state == "VICTORY" and _loop_num == 1,
 		"touch_controls": _touch_ui_enabled,
+		"combo": _combo_count,
+		"show_perf": _show_perf,
+		"perf_fps": _perf_fps_cached,
+		"perf_dc": _perf_dc_cached,
 	}, delta)
 
-func _on_enemy_killed(pts: int, _pos: Vector2) -> void:
-	_score += pts
+func _on_enemy_killed(pts: int, pos: Vector2) -> void:
+	_combo_count += 1
+	_combo_t = SpecConfig.COMBO_WINDOW_SEC
+	if _combo_count > _stage_max_combo:
+		_stage_max_combo = _combo_count
+	var mult: float = 1.0 + minf(1.0, float(_combo_count / 5) * 0.20)
+	_score += int(roundf(float(pts) * mult))
+	if _combo_count == 5:
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "5 HIT!", Color(1.0, 0.90, 0.34))
+	elif _combo_count == 10:
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "10 ACE!", Color(0.42, 0.96, 1.0))
+	elif _combo_count == 20:
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "20 GODLIKE!", Color(1.0, 0.96, 0.56))
+	elif _combo_count == 35:
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "35 LEGEND!", Color(1.0, 0.56, 0.24))
 	_play_sfx("exp_small")
 
 func _on_enemy_body_bump(_pos: Vector2) -> void:
@@ -1204,6 +1626,7 @@ func _on_enemy_body_bump(_pos: Vector2) -> void:
 	_body_bump_cd = 1.0
 	if _power_level > 0:
 		_power_level -= 1
+		_rank = maxf(0.0, _rank - 0.12)
 		_sync_wingmen()
 	_fx_pool.spawn_spark(_player.position)
 
@@ -1211,18 +1634,26 @@ func _on_pickup_collected(kind: int, gold_pts: int, pos: Vector2) -> void:
 	_play_sfx("pickup")
 	match kind:
 		PickupManagerScript.Kind.POWER_P:
-			if _power_level < 4:
+			if _power_level < SpecConfig.MAX_POWER_LEVEL:
 				_power_level += 1
 				_sync_wingmen()
+				var lbl: String = "MAX POWER" if _power_level == SpecConfig.MAX_POWER_LEVEL else "POWER UP"
+				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), lbl, Color(1.0, 0.92, 0.36))
 			else:
-				_score += 4000
+				_score += SpecConfig.MAX_POWER_BONUS
 				_pickup_mgr.power_max_4000_hits += 1
-				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -8.0), "4000", Color(1.0, 0.85, 0.25))
+				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "4000", Color(1.0, 0.85, 0.25))
 		PickupManagerScript.Kind.GOLD_BAR:
 			_score += gold_pts
 			_stage_gold_count += 1
 		PickupManagerScript.Kind.BOMB_B:
-			_bombs = mini(6, _bombs + 1)
+			if _bombs < SpecConfig.MAX_BOMBS:
+				_bombs += 1
+				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "BOMB+", Color(0.45, 0.92, 1.0))
+			else:
+				_score += SpecConfig.MAX_BOMB_BONUS
+				_pickup_mgr.bomb_max_10000_hits += 1
+				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "10000", Color(1.0, 0.96, 0.42))
 
 func _save_capture() -> void:
 	var out_abs := ProjectSettings.globalize_path("res://reference/compare/v3_" + _capture_tag + "_godot_raw.png")
@@ -1288,31 +1719,55 @@ func _run_full_verification_suite() -> void:
 	ok = ok and bgm_loaded_ok
 	print("[VERIFY_BGM] loaded_ogg_tracks=", _music.loaded_count, "/11")
 
-	# 5. Core Psikyo Rules (normal mode: non-lethal bump, 4x4 bullet kill, P-51 shield, Gold 2000, MAX P +4000)
+	# 5. Core Psikyo Rules (LV.0 start, charge locked at LV.0, red supply spawn, non-lethal bump, death scatter,
+	#    P-51 shield, Gold 2000, MAX P +4000, MAX B +10000, 600k 1UP Extend, Continue score reset!)
 	restart_game(); _set_fighter("P-51")
-	_invuln_t = 0.0; _power_level = 1
+	var start_lv0_ok: bool = (_power_level == 0 and _bombs == 2 and _lives == 3)
+	for _i in range(40): _step_simulation(dt, false, true)
+	var charge_locked_lv0_ok: bool = (_charge_t == 0.0) # Cannot charge without wingmen!
+	# Verify red supply carrier spawns automatically when power < 2!
+	var red0: int = _enemy_mgr.red_supply_spawned
+	for _i in range(420): _step_simulation(dt, true, false)
+	var red_supply_ok: bool = (_enemy_mgr.red_supply_spawned > red0)
+
+	restart_game(); _set_fighter("P-51")
+	_invuln_t = 0.0; _power_level = 2; _sync_wingmen()
 	var lb: int = _lives
 	_on_enemy_body_bump(_player.position)
-	var r1_ok: bool = (_power_level == 0 and _lives == lb)
+	var r1_ok: bool = (_power_level == 1 and _lives == lb)
 	_enemy_bullets.spawn(_player.position, Vector2.ZERO, BulletPoolScript.Kind.ENEMY_ORB)
 	_step_simulation(dt, false, false)
-	r1_ok = r1_ok and (_lives == lb - 1)
+	# Death drops power to 0 & scatters P!
+	r1_ok = r1_ok and (_lives == lb - 1 and _power_level == 0 and _pickup_mgr.get_item_count() >= 1)
 
-	restart_game(); _set_fighter("P-51"); _invuln_t = 99.0
+	restart_game(); _set_fighter("P-51"); _invuln_t = 99.0; _power_level = 1; _sync_wingmen()
 	for _i in range(95): _step_simulation(dt, false, true)
 	_step_simulation(dt, false, false)
 	for _k in range(12): _enemy_bullets.spawn(_special_fx.shield_pos, Vector2.ZERO, BulletPoolScript.Kind.ENEMY_ORB)
 	_step_simulation(dt, false, false)
 	var r2_ok: bool = _special_fx.shield_active and (_special_fx.shield_bullets_cleared >= 12)
 
-	restart_game(); _invuln_t = 99.0; _power_level = 4
+	restart_game(); _invuln_t = 99.0; _power_level = 4; _bombs = 5
 	var s0: int = _score
 	_pickup_mgr.spawn_gold_bar(_player.position, 0.0)
 	_pickup_mgr.spawn_power_p(_player.position)
+	_pickup_mgr.spawn_bomb_b(_player.position)
 	_step_simulation(dt, false, false)
-	var r3_ok: bool = (_pickup_mgr.gold_2000_hits >= 1 and _pickup_mgr.power_max_4000_hits >= 1 and (_score - s0) == 6000)
-	ok = ok and r1_ok and r2_ok and r3_ok
-	print("[VERIFY_CORE_RULES] rule1=", r1_ok, " rule2=", r2_ok, " rule3=", r3_ok)
+	var r3_ok: bool = (_pickup_mgr.gold_2000_hits >= 1 and _pickup_mgr.power_max_4000_hits >= 1 and _pickup_mgr.bomb_max_10000_hits >= 1 and (_score - s0) == 16000)
+
+	# Verify 600,000 pts 1UP Extend & Continue score reset!
+	_score = 599500
+	var l_before_1up: int = _lives
+	_on_enemy_killed(1000, _player.position)
+	_step_simulation(dt, false, false)
+	var extend_1up_ok: bool = (_lives == l_before_1up + 1 and _extra_life_awarded)
+	_use_continue()
+	var cont_ok: bool = (_score == 0 and _continues_used == 1 and _lives == 3 and _bombs == 2 and _power_level == 0)
+
+	ok = ok and start_lv0_ok and charge_locked_lv0_ok and red_supply_ok and r1_ok and r2_ok and r3_ok and extend_1up_ok and cont_ok
+	print("[VERIFY_CORE_RULES] lv0_start=", start_lv0_ok, " lv0_chg_lock=", charge_locked_lv0_ok,
+		" red_supply=", red_supply_ok, " bump_and_scatter=", r1_ok, " shield=", r2_ok,
+		" score_2k_4k_10k=", r3_ok, " 600k_1up=", extend_1up_ok, " continue=", cont_ok)
 
 	# 6. Full 8-Stage Loop 1 Campaign Walkthrough (1-1 -> 1-8 -> VICTORY) + Peak Final Boss CPU Benchmark
 	restart_game(); _set_fighter("SHINDEN"); _god_mode = true; _power_level = 4
@@ -1358,6 +1813,54 @@ func _run_full_verification_suite() -> void:
 	var restart_ok: bool = (_game_state == "PLAYING" and _stage_idx == 0 and _score == 0 and _enemy_bullets.get_active_count() == 0)
 
 	ok = ok and (bosses_transformed == 8) and victory_ok and bgm_all_played and tank_rot_ok and wingman_choreo_ok and perf_ok and restart_ok
+	# 7. Video-Calibrated Bullet Speed, Rhythmic Stage 1-1 Pacing, 3 Difficulties & Ace Kill Combo!
+	var diff_speeds: Array[float] = []
+	var st1_peak_bullets: int = 0
+	var st1_normal_spd: float = 0.0
+	for di in range(3):
+		_diff_idx = di
+		_god_mode = true
+		restart_game()
+		var st0: Dictionary = _stages[0]
+		_boss.start_stage_boss(_boss_tex_map[str(st0["boss_key"])], int(st0["boss_hp"]), int(st0["pattern_style"]))
+		_boss_spawned = true
+		for _i in range(95): _step_simulation(dt, false, false)
+		_boss.apply_bomb_damage(int(st0["boss_hp"]) / 2 + 12, _on_boss_event)
+		var local_peak: int = 0
+		var spd_sum: float = 0.0
+		var spd_n: int = 0
+		for _i in range(260):
+			_step_simulation(dt, false, false)
+			var cnt: int = _enemy_bullets.get_active_count()
+			if cnt > local_peak: local_peak = cnt
+			if cnt > 0:
+				spd_sum += _enemy_bullets.get_avg_speed()
+				spd_n += 1
+		var avg_s: float = spd_sum / float(maxi(1, spd_n))
+		diff_speeds.append(avg_s)
+		if di == 1:
+			st1_peak_bullets = local_peak
+			st1_normal_spd = avg_s
+	_diff_idx = 1
+	_god_mode = false
+	var diff_order_ok: bool = (diff_speeds[0] < diff_speeds[1] and diff_speeds[1] < diff_speeds[2])
+	var st1_pacing_ok: bool = (st1_normal_spd >= 75.0 and st1_normal_spd <= 125.0 and st1_peak_bullets >= 12 and st1_peak_bullets <= 68)
+	# Verify Ace Kill Combo multiplier & decay
+	restart_game()
+	var sc_pre: int = _score
+	for _c in range(6):
+		_on_enemy_killed(100, _player.position)
+	var combo_bonus_ok: bool = (_combo_count == 6 and (_score - sc_pre) > 600)
+	for _t in range(180):
+		_step_simulation(dt, false, false)
+	var combo_decay_ok: bool = (_combo_count == 0)
+	var pacing_ok: bool = diff_order_ok and st1_pacing_ok and combo_bonus_ok and combo_decay_ok
+	ok = ok and pacing_ok
+	print("[VERIFY_PACING] easy_px_s=", snappedf(diff_speeds[0], 0.1), " normal_px_s=", snappedf(diff_speeds[1], 0.1),
+		" arcade_px_s=", snappedf(diff_speeds[2], 0.1), " st1_f2_peak_bullets=", st1_peak_bullets,
+		" diff_order=", diff_order_ok, " st1_readable=", st1_pacing_ok,
+		" combo_mult=", combo_bonus_ok, " combo_decay=", combo_decay_ok)
+
 	print("[VERIFY_8STAGE_CAMPAIGN] stages_cleared=", final_stages_cleared, "/8 bosses_transformed=", bosses_transformed,
 		"/8 victory=", victory_ok, " bgm_tracks_played=", _music.tracks_played.size(), "/11",
 		" wingman_choreo_ticks=", _wingman_charge_moved,

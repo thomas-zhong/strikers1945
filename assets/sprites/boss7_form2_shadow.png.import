@@ -3,25 +3,27 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://3o5qw43lg7s2"
-path="res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.ctex"
+path.bptc="res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.bptc.ctex"
+path.astc="res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.astc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/sprites/boss7_form2_shadow.png"
-dest_files=["res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.ctex"]
+dest_files=["res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.bptc.ctex", "res://.godot/imported/boss7_form2_shadow.png-140b6c29f5271156fc7bf6a3815a76dc.astc.ctex"]
 
 [params]
 
-compress/mode=0
-compress/high_quality=false
+compress/mode=2
+compress/high_quality=true
 compress/lossy_quality=0.7
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""

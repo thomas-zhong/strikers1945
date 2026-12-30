@@ -1,22 +1,31 @@
 class_name SpecConfig
 extends RefCounted
 
-# Single Source of Truth mirroring strikers1945-godot/art-spec.md (Frozen Checkpoint #2)
+# Single Source of Truth mirroring strikers1945-godot/art-spec.md (v7 4x HD Mobile Edition)
 const VIEWPORT_W: int = 224
 const VIEWPORT_H: int = 320
+const ASSET_SCALE: float = 4.0           # Unified 4x HD texel density (1 logical px = 4x4 HD texels)
+const ASSET_INV_SCALE: float = 0.25      # Sprite2D scale so 4x textures occupy exact logical bounds
 
 # Empirical dynamics from striker2.mp4 burst sampling
 const CRUISE_SCROLL_SPEED: float = 66.6  # 20.8% H/s on 320px height
 const CLOUD_SCROLL_SPEED: float = 95.0   # ~1.43x parallax over ocean
 const BOSS_SCROLL_SPEED: float = 16.6    # 5.2% H/s
 
-# Empirical Psikyo bullet speeds & pool capacities (art-spec.md Section 4 & GOALS.md)
+# Empirical Psikyo bullet speeds & pool capacities (re-measured from striker.mp4 & striker2.mp4!)
 const ENEMY_BULLET_POOL_CAP: int = 512
 const PLAYER_BULLET_POOL_CAP: int = 128
-const BULLET_SPEED_RADIAL: float = 148.0 # 46.4% H/s median
-const BULLET_SPEED_SNIPER: float = 189.0 # 59.1% H/s p90 aimed sniper
-const PLAYER_BULLET_SPEED: float = 380.0
+const BULLET_SPEED_RADIAL: float = 124.0 # Video-calibrated Stage 1-1 median (122.6-123.4 px/s)
+const BULLET_SPEED_SNIPER: float = 152.0 # Aimed accent rounds (readable reaction window > 450 ms!)
+const PLAYER_BULLET_SPEED: float = 420.0
 const PLAYER_FIRE_INTERVAL: float = 0.085
+
+# Difficulty presets: EASY (0), NORMAL (1, default), ARCADE (2, true Psikyo)
+const DIFF_NAMES: Array[String] = ["EASY", "NORMAL", "ARCADE"]
+const DIFF_SPEED_MULT: Array[float] = [0.68, 0.84, 1.02]
+const DIFF_FIRE_CD_MULT: Array[float] = [1.45, 1.20, 1.00]
+const DIFF_START_BOMBS: Array[int] = [3, 2, 2]
+const COMBO_WINDOW_SEC: float = 2.6      # Chaining kills within 2.6s builds Ace Combo bonus!
 
 # Player P-51 movement & hitbox
 const PLAYER_SPEED: float = 118.0
@@ -45,7 +54,19 @@ const P51_SHIELD_DUR: float = 2.20
 const P51_SHIELD_RADIUS: float = 30.0
 const P38_LOCK_DUR: float = 1.60
 const BOMB_DURATION: float = 1.80
-const EXTRA_LIFE_SCORE: int = 600000
+
+# Authentic Strikers 1945 Arcade Rules (verified from striker.mp4 + Shmups Wiki)
+const START_POWER_LEVEL: int = 0         # Start with 0 wingmen, base twin vulcan only!
+const MAX_POWER_LEVEL: int = 4           # Up to 4 wingmen; extra P at MAX = +4000 pts
+const MAX_POWER_BONUS: int = 4000
+const START_BOMBS: int = 2               # Standard arcade default = 2 bombs, refill to 2 on respawn
+const MAX_BOMBS: int = 5                 # Max bomb stock = 5; extra B at MAX = +10000 pts
+const MAX_BOMB_BONUS: int = 10000
+const START_LIVES: int = 3
+const MAX_LIVES: int = 5
+const EXTRA_LIFE_SCORE: int = 600000     # 1st Extend (1UP) at 600,000 pts (striker.mp4 12:52)
+const EXTRA_LIFE_SCORE_2: int = 1200000  # 2nd Extend (Loop 2) at 1,200,000 pts
+const RED_SUPPLY_INTERVAL: float = 6.5   # Auto red supply fighter spawns when power < 2 (03:50)
 
 # Locked Z-order layers (art-spec.md Section 3)
 const Z_BG: int = 0

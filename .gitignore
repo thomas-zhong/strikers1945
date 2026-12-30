@@ -2,6 +2,10 @@
 .godot/
 *.translation
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+
 # Reference video and extracted frames (large media, never commit)
 reference/
 *.mp4

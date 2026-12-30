@@ -3,25 +3,27 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dhqggqgxn06hq"
-path="res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.ctex"
+path.bptc="res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.bptc.ctex"
+path.astc="res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.astc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/sprites/bg_stage2_arctic.png"
-dest_files=["res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.ctex"]
+dest_files=["res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.bptc.ctex", "res://.godot/imported/bg_stage2_arctic.png-8f5ab2ca7db683430aaf1ebdd8db5e3c.astc.ctex"]
 
 [params]
 
-compress/mode=0
-compress/high_quality=false
+compress/mode=2
+compress/high_quality=true
 compress/lossy_quality=0.7
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""
