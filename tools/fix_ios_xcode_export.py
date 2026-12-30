@@ -224,10 +224,12 @@ def fix_app_info_plist(ios_dir: str) -> dict:
     with open(plist_path, "rb") as f:
         pl = plistlib.load(f)
 
-    # 1. Replace overly restrictive iphone-performance-gaming-tier with arm64
+    # 1. Replace overly restrictive iphone-performance-gaming-tier with arm64 and ensure arm64 present
     caps = pl.get("UIRequiredDeviceCapabilities")
     if isinstance(caps, list):
         new_caps = ["arm64" if c == "iphone-performance-gaming-tier" else c for c in caps]
+        if "arm64" not in new_caps:
+            new_caps.append("arm64")
         # Deduplicate preserving order
         pl["UIRequiredDeviceCapabilities"] = list(dict.fromkeys(new_caps))
     else:

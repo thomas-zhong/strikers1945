@@ -15,7 +15,7 @@ lossless_cnt = 0
 
 for imp_path in sorted(glob.glob(os.path.join(SPRITES, "*.png.import"))):
     base = os.path.basename(imp_path).replace(".import", "")
-    use_vram = base.startswith(VRAM_PREFIXES) and "turret" not in base and "muzzle" not in base
+    use_vram = (base.startswith(VRAM_PREFIXES) or base.endswith("_emissive.png")) and "turret" not in base and "muzzle" not in base
     with open(imp_path, "r", encoding="utf-8") as f:
         text = f.read()
 
@@ -43,5 +43,16 @@ if os.path.exists(font_imp):
     with open(font_imp, "w", encoding="utf-8") as f:
         f.write(ft)
     print("Configured MSDF on assets/fonts/hud_bold.ttf.import")
+
+# Configure crisp dynamic vector rasterization (NOT full-CJK MSDF!) on hud_cjk.ttf.import
+cjk_imp = os.path.join(ROOT, "assets/fonts/hud_cjk.ttf.import")
+if os.path.exists(cjk_imp):
+    with open(cjk_imp, "r", encoding="utf-8") as f:
+        ft = f.read()
+    ft = re.sub(r"^multichannel_signed_distance_field=(true|false)", "multichannel_signed_distance_field=false", ft, flags=re.MULTILINE)
+    ft = re.sub(r"^oversampling=[\d.]+", "oversampling=4.0", ft, flags=re.MULTILINE)
+    with open(cjk_imp, "w", encoding="utf-8") as f:
+        f.write(ft)
+    print("Configured 4x oversampled dynamic CJK rasterization on assets/fonts/hud_cjk.ttf.import")
 
 print(f"Updated .import files: {vram_cnt} VRAM (ETC2/ASTC + mipmaps), {lossless_cnt} Lossless crisp UI/bullets.")

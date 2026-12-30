@@ -12,6 +12,7 @@ const MusicManagerScript = preload("res://scripts/music_manager.gd")
 const StageCatalogScript = preload("res://scripts/stage_catalog.gd")
 const FighterCatalogScript = preload("res://scripts/fighter_catalog.gd")
 const MenuOverlayScript = preload("res://scripts/menu_overlay.gd")
+const I18n = preload("res://scripts/i18n.gd")
 
 var _world: Node2D
 var _bg_a: Sprite2D
@@ -20,7 +21,11 @@ var _bg_c: Sprite2D
 var _cloud_a: Sprite2D
 var _cloud_b: Sprite2D
 var _cloud_c: Sprite2D
+var _cloud2_a: Sprite2D
+var _cloud2_b: Sprite2D
+var _cloud2_c: Sprite2D
 var _player: Sprite2D
+var _player_glow: Sprite2D
 var _shadow: Sprite2D
 var _hitbox_dot: Sprite2D
 var _wingmen: Array[Sprite2D] = []
@@ -49,6 +54,7 @@ var _paused: bool = false
 
 var _fighters: Array[Dictionary] = []
 var _fighter_sheets: Array[Texture2D] = []
+var _fighter_emissives: Array[Texture2D] = []
 var _fighter_shadows: Array[Texture2D] = []
 var _fighter_idx: int = 1 # Default highlight: P-51 Mustang
 var _fighter_id: String = "P-51"
@@ -76,6 +82,8 @@ var _stages_cleared: int = 0
 
 var _scroll_y: float = 0.0
 var _cloud_y: float = 0.0
+var _cloud2_y: float = 0.0
+var _boss_dmg_fx_cd: float = 0.0
 var _bank_val: float = 0.0
 var _fire_cd: float = 0.0
 var _missile_cd: float = 0.0
@@ -137,6 +145,12 @@ func _ready() -> void:
 	_fighters = FighterCatalogScript.get_fighters()
 	_touch_ui_enabled = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
 	var args := OS.get_cmdline_user_args()
+	if "--lang=zh" in args:
+		I18n.init_locale("zh")
+	elif "--lang=en" in args:
+		I18n.init_locale("en")
+	else:
+		I18n.init_locale()
 	if "--sim-device=iphone16" in args:
 		_sim_device = "iphone16"
 		_touch_ui_enabled = true
@@ -242,22 +256,48 @@ func _sync_bg_tiles() -> void:
 	_cloud_a.position = Vector2(0.0, cy - h)
 	_cloud_b.position = Vector2(0.0, cy)
 	_cloud_c.position = Vector2(0.0, cy - 2.0 * h if cy > h * 0.5 else cy + h)
+	if _cloud2_a != null:
+		var cy2: float = _cloud2_y
+		_cloud2_a.position = Vector2(0.0, cy2 - h)
+		_cloud2_b.position = Vector2(0.0, cy2)
+		_cloud2_c.position = Vector2(0.0, cy2 - 2.0 * h if cy2 > h * 0.5 else cy2 + h)
 
 func _load_hd_font() -> Font:
+	var primary: FontFile = null
 	var res_p := "res://assets/fonts/hud_bold.ttf"
 	if ResourceLoader.exists(res_p):
 		var loaded := load(res_p)
-		if loaded is Font:
-			return loaded
-	var ff := FontFile.new()
-	var bytes := FileAccess.get_file_as_bytes(res_p)
-	if bytes.size() > 0:
-		ff.data = bytes
-		ff.multichannel_signed_distance_field = true
-		ff.msdf_pixel_range = 8
-		ff.msdf_size = 48
-		return ff
-	return null
+		if loaded is FontFile:
+			primary = loaded
+	if primary == null:
+		var bytes := FileAccess.get_file_as_bytes(res_p)
+		if bytes.size() > 0:
+			primary = FontFile.new()
+			primary.data = bytes
+			primary.multichannel_signed_distance_field = true
+			primary.msdf_pixel_range = 8
+			primary.msdf_size = 48
+	var cjk: FontFile = null
+	var cjk_p := "res://assets/fonts/hud_cjk.ttf"
+	if ResourceLoader.exists(cjk_p):
+		var cloaded := load(cjk_p)
+		if cloaded is FontFile:
+			cjk = cloaded
+	if cjk == null and FileAccess.file_exists(cjk_p):
+		var cbytes := FileAccess.get_file_as_bytes(cjk_p)
+		if cbytes.size() > 0:
+			cjk = FontFile.new()
+			cjk.data = cbytes
+			cjk.multichannel_signed_distance_field = false
+			cjk.oversampling = 4.0
+	if primary != null and cjk != null:
+		var cjk_bold := FontVariation.new()
+		cjk_bold.base_font = cjk
+		cjk_bold.variation_embolden = 0.28
+		var fbs: Array[Font] = [cjk_bold]
+		primary.fallbacks = fbs
+		return primary
+	return primary if primary != null else cjk
 
 func _build_layers() -> void:
 	_world = Node2D.new()
@@ -293,7 +333,9 @@ func _build_layers() -> void:
 	_world.add_child(_story_prop_sp)
 
 	for f in _fighters:
-		_fighter_sheets.append(_load_pixel_tex(str(f["sheet"])))
+		var sh_p: String = str(f["sheet"])
+		_fighter_sheets.append(_load_pixel_tex(sh_p))
+		_fighter_emissives.append(_load_optional_tex(sh_p.replace("_sheet.png", "_emissive.png")))
 		_fighter_shadows.append(_load_pixel_tex(str(f["shadow"])))
 
 	_shadow = _make_sprite(_fighter_shadows[_fighter_idx], SpecConfig.Z_SHADOW, true)
@@ -309,10 +351,29 @@ func _build_layers() -> void:
 	_world.add_child(_cloud_b)
 	_world.add_child(_cloud_c)
 
+	# 2nd High-Altitude Fast Parallax Volumetric Cloud Deck (reuses same texture!)
+	_cloud2_a = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS + 1, false)
+	_cloud2_b = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS + 1, false)
+	_cloud2_c = _make_sprite(cloud_tex, SpecConfig.Z_CLOUDS + 1, false)
+	_cloud2_a.flip_h = true; _cloud2_b.flip_h = true; _cloud2_c.flip_h = true
+	_world.add_child(_cloud2_a)
+	_world.add_child(_cloud2_b)
+	_world.add_child(_cloud2_c)
+
 	_player = _make_sprite(_fighter_sheets[_fighter_idx], SpecConfig.Z_PLAYER, true)
 	_player.hframes = 5; _player.frame = 2
 	_player.position = Vector2(float(SpecConfig.VIEWPORT_W) * 0.5, 252.0)
 	_world.add_child(_player)
+
+	# Player Fighter Additive Emissive Afterburner & Wingtip Nav-Light Layer
+	_player_glow = Sprite2D.new()
+	_player_glow.centered = true
+	_player_glow.hframes = 5; _player_glow.frame = 2
+	_player_glow.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	var pg_mat := CanvasItemMaterial.new()
+	pg_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_player_glow.material = pg_mat
+	_player.add_child(_player_glow)
 
 	_hitbox_dot = _make_sprite(_load_pixel_tex("res://assets/sprites/player_hitbox_core.png"), SpecConfig.Z_HITBOX_DEBUG, true)
 	_hitbox_dot.visible = false
@@ -506,6 +567,10 @@ func _set_fighter_idx(idx: int) -> void:
 	_fighter_id = str(_fighters[_fighter_idx]["id"])
 	_player.texture = _fighter_sheets[_fighter_idx]
 	_shadow.texture = _fighter_shadows[_fighter_idx]
+	if _player_glow != null and _fighter_idx < _fighter_emissives.size():
+		var etex: Texture2D = _fighter_emissives[_fighter_idx]
+		_player_glow.texture = etex
+		_player_glow.visible = (etex != null)
 	_charge_t = 0.0
 	_charge_mode = ""
 	_charge_mode_t = 0.0
@@ -537,6 +602,7 @@ func _enter_title() -> void:
 	_cloud_a.modulate = Color(1.0, 1.0, 1.0, 0.52)
 	_cloud_b.modulate = Color(1.0, 1.0, 1.0, 0.52)
 	_cloud_c.modulate = Color(1.0, 1.0, 1.0, 0.52)
+	_set_cloud2_alpha(0.52)
 	_music.play_track("stage1", 0.35)
 	_menu.update_menu("TITLE", _fighter_idx, _god_mode, _music.muted, 0.0, _diff_name())
 
@@ -566,6 +632,7 @@ func _load_stage(idx: int) -> void:
 	_cloud_a.modulate = Color(1.0, 1.0, 1.0, ca)
 	_cloud_b.modulate = Color(1.0, 1.0, 1.0, ca)
 	_cloud_c.modulate = Color(1.0, 1.0, 1.0, ca)
+	_set_cloud2_alpha(ca)
 
 	_stage_t = 0.0
 	_event_idx = 0
@@ -582,12 +649,13 @@ func _load_stage(idx: int) -> void:
 	_result_t = 0.0
 	_game_state = "PLAYING"
 	_mission_t = 1.65
+	var loop2_tag: String = (" (二周目)" if I18n.is_zh() else " (LOOP 2)") if _loop_num > 1 else ""
 	_mission_data = {
 		"num": int(st["mission_num"]),
 		"id": "%d-%d" % [_loop_num, _stage_idx + 1],
-		"title": str(st["title"]) + (" (LOOP 2)" if _loop_num > 1 else ""),
-		"target_name": str(st["target_name"]),
-		"target_desc": str(st["target_desc"]),
+		"title": I18n.stage_field(st, "title") + loop2_tag,
+		"target_name": I18n.stage_field(st, "target_name"),
+		"target_desc": I18n.stage_field(st, "target_desc"),
 	}
 	_banner_text = ""
 	_banner_sub = ""
@@ -822,9 +890,18 @@ func _setup_capture() -> void:
 		for _i in range(45):
 			_step_simulation(dt, false, true)
 
+func _set_cloud2_alpha(ca: float) -> void:
+	if _cloud2_a == null:
+		return
+	var a2: float = ca * 0.42
+	_cloud2_a.modulate = Color(0.92, 0.96, 1.0, a2)
+	_cloud2_b.modulate = Color(0.92, 0.96, 1.0, a2)
+	_cloud2_c.modulate = Color(0.92, 0.96, 1.0, a2)
+
 func _scroll_menu_bg(delta: float) -> void:
 	_scroll_y = fmod(_scroll_y + 42.0 * delta, float(SpecConfig.VIEWPORT_H))
 	_cloud_y = fmod(_cloud_y + 68.0 * delta, float(SpecConfig.VIEWPORT_H))
+	_cloud2_y = fmod(_cloud2_y + 112.0 * delta, float(SpecConfig.VIEWPORT_H))
 	_sync_bg_tiles()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -845,12 +922,18 @@ func _unhandled_input(event: InputEvent) -> void:
 					_play_sfx("pickup")
 				elif _menu.title_bgm_rect.has_point(vp_pos):
 					_music.toggle_mute()
+				elif _menu.title_lang_rect.has_point(vp_pos):
+					I18n.toggle_lang()
+					_play_sfx("pickup")
 				else:
 					_play_sfx("pickup")
 					_enter_select()
 				return
 			if _game_state == "SELECT":
-				if _menu.select_god_rect.has_point(vp_pos):
+				if _menu.select_lang_rect.has_point(vp_pos):
+					I18n.toggle_lang()
+					_play_sfx("pickup")
+				elif _menu.select_god_rect.has_point(vp_pos):
 					_god_mode = not _god_mode
 					_play_sfx("pickup")
 				elif _menu.select_diff_rect.has_point(vp_pos):
@@ -892,6 +975,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					_play_sfx("pickup")
 					return
 				if _paused:
+					if _hud.btn_pause_lang_rect.has_point(vp_pos):
+						I18n.toggle_lang()
+						_play_sfx("pickup")
+						return
 					_paused = false
 					_play_sfx("pickup")
 					return
@@ -949,11 +1036,14 @@ func _process(delta: float) -> void:
 	var dt: float = minf(delta, 0.05)
 	_music.step(dt)
 
-	# Global toggles available everywhere: M = Mute BGM, G = Toggle God Mode, F3 = Live FPS/DC HUD
+	# Global toggles available everywhere: M = Mute BGM, G = Toggle God Mode, L = Language (中/EN), F3 = Live FPS/DC HUD
 	if _just_pressed(KEY_M):
 		_music.toggle_mute()
 	if _just_pressed(KEY_G):
 		_god_mode = not _god_mode
+		_play_sfx("pickup")
+	if _just_pressed(KEY_L):
+		I18n.toggle_lang()
 		_play_sfx("pickup")
 	if _just_pressed(KEY_F3):
 		_show_perf = not _show_perf
@@ -1020,8 +1110,8 @@ func _process(delta: float) -> void:
 			return
 		if _continue_t <= 0.0:
 			_game_state = "GAME_OVER"
-			_banner_text = "GAME OVER"
-			_banner_sub = "PRESS R FOR SELECT"
+			_banner_text = I18n.t("GAME_OVER")
+			_banner_sub = I18n.t("GAME_OVER_SUB")
 			_banner_t = 99.0
 		_push_hud(dt)
 		return
@@ -1159,7 +1249,9 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 	_music.step(delta)
 	var scroll_spd: float = SpecConfig.BOSS_SCROLL_SPEED if _boss.is_active() else SpecConfig.CRUISE_SCROLL_SPEED
 	_scroll_y = fmod(_scroll_y + scroll_spd * delta, float(SpecConfig.VIEWPORT_H))
-	_cloud_y = fmod(_cloud_y + (SpecConfig.CLOUD_SCROLL_SPEED if not _boss.is_active() else 42.0) * delta, float(SpecConfig.VIEWPORT_H))
+	var c_spd: float = SpecConfig.CLOUD_SCROLL_SPEED if not _boss.is_active() else 42.0
+	_cloud_y = fmod(_cloud_y + c_spd * delta, float(SpecConfig.VIEWPORT_H))
+	_cloud2_y = fmod(_cloud2_y + c_spd * 1.65 * delta, float(SpecConfig.VIEWPORT_H))
 	_sync_bg_tiles()
 
 	if _mission_t > 0.0:
@@ -1183,9 +1275,13 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 				_load_stage(_stage_idx + 1)
 			else:
 				_game_state = "VICTORY"
-				var one_cc: String = "1CC " if _continues_used == 0 else ""
-				_banner_text = (one_cc + "LOOP 1 CLEAR!") if _loop_num == 1 else (one_cc + "ALL CLEAR!")
-				_banner_sub = "SPACE:LOOP 2  R:SELECT" if _loop_num == 1 else "PRESS R FOR SELECT"
+				if _continues_used == 0 and _loop_num > 1:
+					_banner_text = I18n.t("ALL_CLEAR_1CC")
+				elif _loop_num == 1:
+					_banner_text = ("一币 " if (_continues_used == 0 and I18n.is_zh()) else ("1CC " if _continues_used == 0 else "")) + I18n.t("LOOP1_CLEAR")
+				else:
+					_banner_text = I18n.t("ALL_CLEAR")
+				_banner_sub = ("空格:二周目  R:选机" if I18n.is_zh() else "SPACE:LOOP 2  R:SELECT") if _loop_num == 1 else I18n.t("GAME_OVER_SUB")
 				_banner_t = 99.0
 		_fx_pool.step(delta)
 		_push_hud(delta)
@@ -1216,6 +1312,10 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 		var frame_idx: int = clampi(int(round(_bank_val)) + 2, 0, 4)
 		_player.frame = frame_idx
 		_shadow.frame = frame_idx
+		if _player_glow != null and _player_glow.visible:
+			_player_glow.frame = frame_idx
+			var jet_pulse: float = 0.68 + 0.32 * sin(_wingman_anim_t * 32.0)
+			_player_glow.modulate = Color(1.0, 1.0, 1.0, jet_pulse)
 		_invuln_t = maxf(0.0, _invuln_t - delta)
 		_player.modulate.a = 0.45 if (not _god_mode and _invuln_t > 0.0 and _invuln_t < 10.0 and (int(_invuln_t * 20.0) & 1) == 0) else 1.0
 		_hitbox_dot.visible = Input.is_key_pressed(KEY_SHIFT) or (_capture_tag != "" and _capture_tag != "title" and _capture_tag != "select")
@@ -1267,6 +1367,16 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 	_player_bullets.step(delta, bool(homing_tgt["found"]), homing_tgt["pos"])
 	_enemy_mgr.step(delta, _player.position, _player_bullets, _on_enemy_killed, _on_enemy_body_bump, spd_mult, _loop_num > 1, fire_cd_mult)
 	_boss.step(delta, _player.position, _player_bullets, _on_boss_event, spd_mult, fire_cd_mult)
+	# Cinematic Boss Low-HP Battle Damage Sparks & Smoke (0 extra draw calls — reuses existing pools!)
+	if _boss.is_active() and _boss.get_hp_ratio() < 0.48:
+		_boss_dmg_fx_cd -= delta
+		if _boss_dmg_fx_cd <= 0.0:
+			_boss_dmg_fx_cd = 0.24 if _boss.get_hp_ratio() < 0.25 else 0.42
+			var ox: float = sin(_stage_t * 17.3) * 34.0
+			var oy: float = cos(_stage_t * 13.7) * 16.0
+			_fx_pool.spawn_spark(_boss.pos + Vector2(ox, oy))
+			if _boss.get_hp_ratio() < 0.28:
+				_special_fx.spawn_smoke_burst(_boss.pos + Vector2(-ox * 0.7, oy * 0.6), 0.72)
 	_pickup_mgr.step(delta, _player.position, _on_pickup_collected)
 	_special_fx.step(delta, _player.position, _enemy_bullets, _fx_pool, _on_special_damage_tick)
 	_enemy_bullets.step(delta)
@@ -1336,8 +1446,8 @@ func _step_stage_events(delta: float) -> void:
 
 	if not _warning_shown and _stage_t >= float(st["warning_t"]):
 		_warning_shown = true
-		_banner_text = "WARNING!!"
-		_banner_sub = str(st["boss_name"])
+		_banner_text = I18n.t("WARNING")
+		_banner_sub = I18n.stage_field(st, "boss_name")
 		_banner_t = 2.0
 		_play_sfx("warning")
 		_music.play_track(str(st.get("boss_bgm", "boss")), 0.35)
@@ -1437,8 +1547,8 @@ func _on_boss_event(ev: String, pts: int, p: Vector2) -> void:
 		_pickup_mgr.spawn_popup(p, "2000", Color(1.0, 0.85, 0.30))
 		_play_sfx("exp_large")
 	elif ev == "transformed":
-		_banner_text = str(st["boss_form2_name"])
-		_banner_sub = "FORM 2 ENGAGED"
+		_banner_text = I18n.stage_field(st, "boss_form2_name")
+		_banner_sub = I18n.t("BOSS_TRANSFORM")
 		_banner_t = 1.4
 		_play_sfx("exp_large")
 		# Stage 1-3 Armored Train billowing white steam/smoke burst on Spider Mech reveal!
@@ -1611,13 +1721,13 @@ func _on_enemy_killed(pts: int, pos: Vector2) -> void:
 	var mult: float = 1.0 + minf(1.0, float(_combo_count / 5) * 0.20)
 	_score += int(roundf(float(pts) * mult))
 	if _combo_count == 5:
-		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "5 HIT!", Color(1.0, 0.90, 0.34))
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "5 连击!" if I18n.is_zh() else "5 HIT!", Color(1.0, 0.90, 0.34))
 	elif _combo_count == 10:
-		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "10 ACE!", Color(0.42, 0.96, 1.0))
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), I18n.t("POP_COMBO_10"), Color(0.42, 0.96, 1.0))
 	elif _combo_count == 20:
-		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "20 GODLIKE!", Color(1.0, 0.96, 0.56))
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), I18n.t("POP_COMBO_20"), Color(1.0, 0.96, 0.56))
 	elif _combo_count == 35:
-		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "35 LEGEND!", Color(1.0, 0.56, 0.24))
+		_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "无双 35连击!" if I18n.is_zh() else "35 LEGEND!", Color(1.0, 0.56, 0.24))
 	_play_sfx("exp_small")
 
 func _on_enemy_body_bump(_pos: Vector2) -> void:
@@ -1637,7 +1747,9 @@ func _on_pickup_collected(kind: int, gold_pts: int, pos: Vector2) -> void:
 			if _power_level < SpecConfig.MAX_POWER_LEVEL:
 				_power_level += 1
 				_sync_wingmen()
-				var lbl: String = "MAX POWER" if _power_level == SpecConfig.MAX_POWER_LEVEL else "POWER UP"
+				var lbl: String = I18n.t("POP_POWER_UP")
+				if _power_level == SpecConfig.MAX_POWER_LEVEL:
+					lbl = "满级火力!" if I18n.is_zh() else "MAX POWER"
 				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), lbl, Color(1.0, 0.92, 0.36))
 			else:
 				_score += SpecConfig.MAX_POWER_BONUS
@@ -1656,7 +1768,8 @@ func _on_pickup_collected(kind: int, gold_pts: int, pos: Vector2) -> void:
 				_pickup_mgr.spawn_popup(pos + Vector2(0.0, -10.0), "10000", Color(1.0, 0.96, 0.42))
 
 func _save_capture() -> void:
-	var out_abs := ProjectSettings.globalize_path("res://reference/compare/v3_" + _capture_tag + "_godot_raw.png")
+	var lang_suf: String = "_zh" if ("--lang=zh" in OS.get_cmdline_user_args()) else ""
+	var out_abs := ProjectSettings.globalize_path("res://reference/compare/v3_" + _capture_tag + lang_suf + "_godot_raw.png")
 	var vp_img := get_viewport().get_texture().get_image()
 	var err := vp_img.save_png(out_abs)
 	print("[V3_", _capture_tag.to_upper(), "_CAPTURE] save_err=", err, " vp=", vp_img.get_width(), "x", vp_img.get_height(),
