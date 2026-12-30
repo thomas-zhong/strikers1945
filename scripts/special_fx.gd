@@ -13,6 +13,7 @@ var shield_bullets_cleared: int = 0
 
 var bomb_active: bool = false
 var bomb_type: String = "p51_b29"
+var bomb_instance_id: int = 0
 var bomb_t: float = 0.0
 var bomb_dur: float = 1.9
 var bomb_tick_dmg: int = 10
@@ -107,6 +108,7 @@ func trigger_b29_bomb() -> void:
 func trigger_fighter_bomb(btype: String, player_pos: Vector2, dur: float, tick_dmg: int) -> void:
 	bomb_active = true
 	bomb_type = btype
+	bomb_instance_id += 1
 	bomb_dur = dur
 	bomb_t = dur
 	bomb_tick_dmg = tick_dmg

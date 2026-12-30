@@ -703,6 +703,21 @@ func restart_game() -> void:
 	_sync_shadow()
 	_sync_wingmen()
 
+func _start_boss_for_stage(st: Dictionary) -> void:
+	var hp_mult: float = SpecConfig.DIFF_BOSS_HP_MULT[_diff_idx] * (1.35 if _loop_num > 1 else 1.0)
+	var bomb_diff_mult: float = SpecConfig.DIFF_BOMB_DMG_MULT[_diff_idx] * (0.90 if _loop_num > 1 else 1.0)
+	var rest_m: float = SpecConfig.DIFF_REST_MULT[_diff_idx] * (0.75 if _loop_num > 1 else 1.0)
+	var scaled_hp: int = maxi(80, int(roundf(float(st["boss_hp"]) * hp_mult)))
+	var scaled_turret: int = maxi(16, int(roundf(float(st.get("turret_hp", 32)) * hp_mult)))
+	var cfg := {
+		"form2_ratio": float(st.get("form2_ratio", 0.55)),
+		"turret_hp": scaled_turret,
+		"bomb_mult": float(st.get("bomb_mult", 0.90)) * bomb_diff_mult,
+		"bomb_cap_pct": float(st.get("bomb_cap_pct", 0.45)),
+		"rest_mult": rest_m,
+	}
+	_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], scaled_hp, int(st["pattern_style"]), cfg)
+
 func _setup_bench_gl() -> void:
 	# Peak Stage 1-8 Form 2 danmaku scene for real OpenGL draw-call & batching verification!
 	var dt: float = 1.0 / 60.0
@@ -718,11 +733,11 @@ func _setup_bench_gl() -> void:
 	_combo_t = 2.0
 	_sync_wingmen()
 	var st: Dictionary = _stages[7]
-	_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], int(st["boss_hp"]), int(st["pattern_style"]))
+	_start_boss_for_stage(st)
 	_boss_spawned = true
 	for _i in range(155):
 		_step_simulation(dt, false, false)
-	_boss.apply_bomb_damage(int(st["boss_hp"]) / 2 + 12, _on_boss_event)
+	_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
 	for _i in range(210):
 		_step_simulation(dt, false, false)
 	for _i in range(6):
@@ -769,7 +784,7 @@ func _setup_capture() -> void:
 		_cloud_a.modulate = Color(1.0, 1.0, 1.0, 0.50)
 		_cloud_b.modulate = Color(1.0, 1.0, 1.0, 0.50)
 		_cloud_c.modulate = Color(1.0, 1.0, 1.0, 0.50)
-		_boss.start_stage_boss(_boss_tex_map[str(st_m["boss_key"])], int(st_m["boss_hp"]), int(st_m["pattern_style"]))
+		_start_boss_for_stage(st_m)
 		_boss_spawned = true
 		for _i in range(150):
 			_step_simulation(dt, false, false)
@@ -868,14 +883,14 @@ func _setup_capture() -> void:
 		_show_perf = true
 		_perf_fps_cached = 60
 		_perf_dc_cached = 22
-	_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], int(st["boss_hp"]), int(st["pattern_style"]))
+	_start_boss_for_stage(st)
 	_boss_spawned = true
 	for _i in range(150):
 		_step_simulation(dt, false, false)
 	# Odd stages (1-1, 1-3, 1-5, 1-7) show Form 1 iconic boss; Even stages (1-2, 1-4, 1-6, 1-8) show Form 2 Mecha + Dense Danmaku!
 	if (idx % 2) == 1:
-		_boss.apply_bomb_damage(int(st["boss_hp"]) / 2 + 12, _on_boss_event)
-		for _i in range(105):
+		_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
+		for _i in range(120):
 			_step_simulation(dt, false, true)
 		if idx < 7:
 			_enemy_mgr.spawn(EnemyManagerScript.Kind.TANK, Vector2(34.0, 154.0), "G")
@@ -1360,13 +1375,20 @@ func _step_simulation(delta: float, run_campaign: bool, firing: bool) -> void:
 	_sync_wingmen()
 
 	# Smooth Difficulty x Stage-Escalation x Rank speed & cadence scaling (calibrated to striker.mp4/striker2.mp4!)
-	var stage_spd_scale: float = 0.90 + float(_stage_idx) * 0.03
-	var spd_mult: float = SpecConfig.DIFF_SPEED_MULT[_diff_idx] * stage_spd_scale * (0.94 + _rank * 0.14) * (1.20 if _loop_num > 1 else 1.0)
-	var fire_cd_mult: float = SpecConfig.DIFF_FIRE_CD_MULT[_diff_idx]
+	var stage_spd_scale: float = 0.90 + float(_stage_idx) * 0.04
+	var eff_rank: float = maxf(_rank, 0.45) if _loop_num > 1 else _rank
+	var rank_spd_scale: float = (0.95 + eff_rank * 0.10) if _diff_idx == 0 else ((0.94 + eff_rank * 0.20) if _diff_idx == 1 else (0.96 + eff_rank * 0.24))
+	var spd_mult: float = SpecConfig.DIFF_SPEED_MULT[_diff_idx] * stage_spd_scale * rank_spd_scale * (1.20 if _loop_num > 1 else 1.0)
+	var rank_cd_scale: float = 1.0
+	if _boss.state == BossControllerScript.State.FORM_2:
+		if _diff_idx == 1: rank_cd_scale = 1.0 - eff_rank * 0.10
+		elif _diff_idx == 2: rank_cd_scale = 1.0 - eff_rank * 0.15
+	var fire_cd_mult: float = SpecConfig.DIFF_FIRE_CD_MULT[_diff_idx] * rank_cd_scale * (0.88 if _loop_num > 1 else 1.0)
+	var boss_wpn_mult: float = SpecConfig.BOMB_WEAPON_DMG_MULT if _special_fx.bomb_active else 1.0
 	var homing_tgt: Dictionary = _get_nearest_combat_target(_player.position)
 	_player_bullets.step(delta, bool(homing_tgt["found"]), homing_tgt["pos"])
 	_enemy_mgr.step(delta, _player.position, _player_bullets, _on_enemy_killed, _on_enemy_body_bump, spd_mult, _loop_num > 1, fire_cd_mult)
-	_boss.step(delta, _player.position, _player_bullets, _on_boss_event, spd_mult, fire_cd_mult)
+	_boss.step(delta, _player.position, _player_bullets, _on_boss_event, spd_mult, fire_cd_mult, boss_wpn_mult)
 	# Cinematic Boss Low-HP Battle Damage Sparks & Smoke (0 extra draw calls — reuses existing pools!)
 	if _boss.is_active() and _boss.get_hp_ratio() < 0.48:
 		_boss_dmg_fx_cd -= delta
@@ -1454,7 +1476,7 @@ func _step_stage_events(delta: float) -> void:
 
 	if not _boss_spawned and _stage_t >= float(st["boss_t"]):
 		_boss_spawned = true
-		_boss.start_stage_boss(_boss_tex_map[str(st["boss_key"])], int(st["boss_hp"]), int(st["pattern_style"]))
+		_start_boss_for_stage(st)
 
 func _release_charge_attack() -> void:
 	_play_sfx("bomb")
@@ -1538,7 +1560,7 @@ func _step_wingman_charge_choreography(delta: float) -> void:
 
 func _on_special_damage_tick(dmg: int) -> void:
 	_enemy_mgr.damage_all(dmg, _on_enemy_killed)
-	_boss.apply_bomb_damage(dmg, _on_boss_event)
+	_boss.apply_bomb_damage(dmg, _on_boss_event, _special_fx.bomb_instance_id, _special_fx.bomb_type == "shinden_katana")
 
 func _on_boss_event(ev: String, pts: int, p: Vector2) -> void:
 	_score += pts
@@ -1890,13 +1912,12 @@ func _run_full_verification_suite() -> void:
 	var perf_p95_ms: float = 0.0
 
 	for st_i in range(8):
-		var st_cfg: Dictionary = _stages[st_i]
 		var guard_t: int = 0
 		while _boss.state != BossControllerScript.State.FORM_1 and guard_t < 1800:
 			_step_simulation(dt, true, false)
 			guard_t += 1
-		_boss.apply_bomb_damage(int(st_cfg["boss_hp"]) / 2 + 15, _on_boss_event)
-		for _t in range(70): _step_simulation(dt, false, false)
+		_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
+		for _t in range(85): _step_simulation(dt, false, false)
 		if _boss.form_transformed and _boss.state == BossControllerScript.State.FORM_2:
 			bosses_transformed += 1
 		if st_i == 7:
@@ -1911,7 +1932,7 @@ func _run_full_verification_suite() -> void:
 			perf_avg_ms = (float(sum_us) / 300.0) / 1000.0
 			perf_p95_ms = float(times_us[285]) / 1000.0
 			peak_bullets_all = _enemy_bullets.get_peak_count()
-		_boss.apply_bomb_damage(int(st_cfg["boss_hp"]) + 40, _on_boss_event)
+		_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
 		for _t in range(95): _step_simulation(dt, false, false)
 		for _t in range(205): _step_simulation(dt, false, false)
 
@@ -1935,14 +1956,15 @@ func _run_full_verification_suite() -> void:
 		_god_mode = true
 		restart_game()
 		var st0: Dictionary = _stages[0]
-		_boss.start_stage_boss(_boss_tex_map[str(st0["boss_key"])], int(st0["boss_hp"]), int(st0["pattern_style"]))
+		_start_boss_for_stage(st0)
 		_boss_spawned = true
-		for _i in range(95): _step_simulation(dt, false, false)
-		_boss.apply_bomb_damage(int(st0["boss_hp"]) / 2 + 12, _on_boss_event)
+		for _i in range(155): _step_simulation(dt, false, false)
+		_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
+		for _i in range(85): _step_simulation(dt, false, false)
 		var local_peak: int = 0
 		var spd_sum: float = 0.0
 		var spd_n: int = 0
-		for _i in range(260):
+		for _i in range(220):
 			_step_simulation(dt, false, false)
 			var cnt: int = _enemy_bullets.get_active_count()
 			if cnt > local_peak: local_peak = cnt
@@ -1973,6 +1995,57 @@ func _run_full_verification_suite() -> void:
 		" arcade_px_s=", snappedf(diff_speeds[2], 0.1), " st1_f2_peak_bullets=", st1_peak_bullets,
 		" diff_order=", diff_order_ok, " st1_readable=", st1_pacing_ok,
 		" combo_mult=", combo_bonus_ok, " combo_decay=", combo_decay_ok)
+
+	# 8. Boss Difficulty Escalation & Anti-1-Bomb-Skip Verification (VERIFY_BOSS_BALANCE)
+	_diff_idx = 1
+	_god_mode = true
+	# 8a. Phase-Gate HP clamp: 9999 overkill in FORM_1 clamps cleanly to form2_threshold!
+	restart_game(); _set_fighter("SHINDEN"); _power_level = 4; _sync_wingmen()
+	_start_boss_for_stage(_stages[0]); _boss_spawned = true
+	for _i in range(155): _step_simulation(dt, false, false)
+	_boss.apply_true_damage(9999, _on_boss_event)
+	var gate_clamp_ok: bool = (_boss.state == BossControllerScript.State.TRANSFORMING and _boss.hp == _boss.form2_threshold)
+	# 8b. Same-bomb cross-phase immunity: bomb that triggered Form 1->2 cannot damage Form 2!
+	restart_game(); _set_fighter("P-51"); _power_level = 4; _sync_wingmen()
+	_start_boss_for_stage(_stages[0]); _boss_spawned = true
+	for _i in range(155): _step_simulation(dt, false, false)
+	_boss.hp = _boss.form2_threshold + 4
+	_boss.apply_bomb_damage(50, _on_boss_event, 777, false)
+	for _i in range(85): _step_simulation(dt, false, false)
+	var hp_f2_pre: int = _boss.hp
+	_boss.apply_bomb_damage(100, _on_boss_event, 777, false)
+	var cross_phase_lock_ok: bool = (_boss.state == BossControllerScript.State.FORM_2 and _boss.hp == hp_f2_pre)
+	# 8c. Stage 1-5 & 1-8 Form 2 MUST survive 1 Bomb + continuous LV.4 gunfire (zero 1B-KO!)
+	var st5_rem_shinden: float = 0.0
+	var st8_rem_shinden: float = 0.0
+	var st8_rem_zero: float = 0.0
+	for test_case in [[4, "SHINDEN"], [7, "SHINDEN"], [7, "ZERO"]]:
+		restart_game(); _set_fighter(str(test_case[1])); _power_level = 4; _bombs = 3; _sync_wingmen()
+		_load_stage(int(test_case[0])); _mission_t = 0.0
+		_start_boss_for_stage(_stages[int(test_case[0])]); _boss_spawned = true
+		for _i in range(155): _step_simulation(dt, false, false)
+		_boss.apply_true_damage(_boss.max_hp, _on_boss_event)
+		for _i in range(85): _step_simulation(dt, false, false)
+		_player.position = Vector2(_boss.pos.x, 220.0)
+		trigger_bomb()
+		var sim_ticks: int = int(ceilf(float(_get_fighter()["bomb_dur"]) * 60.0)) + 6
+		for _i in range(sim_ticks): _step_simulation(dt, false, true)
+		var rem_r: float = _boss.get_form2_hp_ratio()
+		if int(test_case[0]) == 4: st5_rem_shinden = rem_r
+		elif str(test_case[1]) == "SHINDEN": st8_rem_shinden = rem_r
+		else: st8_rem_zero = rem_r
+	# 8d. Monotonic Stage 1->8 HP scaling
+	var mono_hp_ok: bool = true
+	for si in range(7):
+		if int(_stages[si]["boss_hp"]) >= int(_stages[si + 1]["boss_hp"]):
+			mono_hp_ok = false
+	var boss_bal_ok: bool = gate_clamp_ok and cross_phase_lock_ok and mono_hp_ok and (st5_rem_shinden > 0.50) and (st8_rem_shinden > 0.65) and (st8_rem_zero > 0.65)
+	_god_mode = false
+	ok = ok and boss_bal_ok
+	print("[VERIFY_BOSS_BALANCE] gate_clamp=", gate_clamp_ok, " cross_phase_lock=", cross_phase_lock_ok,
+		" mono_hp=", mono_hp_ok, " st5_shinden_f2_rem=", snappedf(st5_rem_shinden, 0.01),
+		" st8_shinden_f2_rem=", snappedf(st8_rem_shinden, 0.01),
+		" st8_zero_f2_rem=", snappedf(st8_rem_zero, 0.01), " PASS=", boss_bal_ok)
 
 	print("[VERIFY_8STAGE_CAMPAIGN] stages_cleared=", final_stages_cleared, "/8 bosses_transformed=", bosses_transformed,
 		"/8 victory=", victory_ok, " bgm_tracks_played=", _music.tracks_played.size(), "/11",

@@ -24,7 +24,11 @@ const PLAYER_FIRE_INTERVAL: float = 0.085
 const DIFF_NAMES: Array[String] = ["EASY", "NORMAL", "ARCADE"]
 const DIFF_SPEED_MULT: Array[float] = [0.68, 0.84, 1.02]
 const DIFF_FIRE_CD_MULT: Array[float] = [1.45, 1.20, 1.00]
+const DIFF_BOSS_HP_MULT: Array[float] = [0.78, 1.00, 1.20]
+const DIFF_BOMB_DMG_MULT: Array[float] = [1.15, 1.00, 0.88]
+const DIFF_REST_MULT: Array[float] = [1.25, 1.00, 0.78]
 const DIFF_START_BOMBS: Array[int] = [3, 2, 2]
+const BOMB_WEAPON_DMG_MULT: float = 0.35 # Player gun/missile dmg scale on Boss during active Bomb
 const COMBO_WINDOW_SEC: float = 2.6      # Chaining kills within 2.6s builds Ace Combo bonus!
 
 # Player P-51 movement & hitbox
