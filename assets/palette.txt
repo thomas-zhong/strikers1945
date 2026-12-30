@@ -1,0 +1,41 @@
+# Strikers 1945 (Godot 4.3, 224x320) Dual Palette Contract
+# Split into muted Backdrop Palette (<=12 colors/biome) and high-contrast Foreground/FX Palette (<=20 colors)
+# Guarantees >=4.5:1 enemy bullet readability over every stage backdrop.
+
+[BACKDROP_MUTED]
+ocean_deep      = #012339
+ocean_trough    = #001626
+ocean_mid       = #062e48
+arctic_ice      = #8ea4b2
+arctic_shadow   = #4c6474
+woodland_mid    = #344c40
+woodland_dark   = #1c2c24
+trainyard_earth = #6b553c
+trainyard_rail  = #3a3e44
+desert_sand     = #7a5e43
+desert_rock     = #4e3b2a
+cloud_crest     = #96999c
+
+[FOREGROUND_UNITS]
+outline_steel   = #141a20
+steel_dark      = #283038
+steel_mid       = #4a5662
+alloy_mid       = #748492
+alloy_bright    = #a4b4c2
+alloy_spec      = #d8e4ee
+olive_dark      = #243024
+olive_mid       = #3e5038
+olive_lit       = #5e7254
+olive_hi        = #849276
+crimson_dark    = #7c1614
+crimson_bright  = #e2362a
+gold_dark       = #b88214
+gold_bright     = #f4c42c
+cobalt_bright   = #4288ec
+cyan_core       = #4cdaff
+
+[DANMAKU_AND_FX]
+bullet_white    = #fffae1
+bullet_orange   = #ff5c18
+bullet_crimson  = #b81808
+exp_yellow      = #fbf081

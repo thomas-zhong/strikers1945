@@ -1,0 +1,12 @@
+# Godot 4+ specific ignores
+.godot/
+*.translation
+
+# Reference video and extracted frames (large media, never commit)
+reference/
+*.mp4
+*.mkv
+*.webm
+
+builds/
+*cookies*.txt
